@@ -3,6 +3,7 @@ import CryptoJS from 'crypto-js';
 import { join } from 'path';
 import fs from 'fs';
 import { PassThrough } from 'stream';
+import { AimdController, LatencyTracker, hedged, reportMetrics } from './pan-speed.js';
 
 async function testSupport(url, headers, direct) {
     const resp = await req
@@ -229,7 +230,12 @@ async function chunkStreamMemory(inReq, outResp, url, urlKey, headers, option) {
         downPos += chunkSize;
         return s;
     };
-    const curPool = () => (rampUp && readPos < rampEnd ? startupPool : poolSize);
+    // 自适应并发：poolSize 作为上限，AIMD 按分片耗时/拖尾动态收放；adaptive:false 时恒等于 poolSize
+    const aimd = new AimdController({initial: poolSize, min: 4, max: poolSize, enabled: option.adaptive !== false});
+    const latency = new LatencyTracker();
+    const metricKey = option.panKey || urlKey;
+    const inflightControllers = new Set();
+    const curPool = () => (rampUp && readPos < rampEnd ? startupPool : aimd.current());
     const hasWork = () => (downPos <= byteEnd && downPos < contentLength)
         || (rampUp && rampDownPos >= 0 && rampDownPos < rampEnd && rampDownPos <= byteEnd);
 
@@ -250,15 +256,40 @@ async function chunkStreamMemory(inReq, outResp, url, urlKey, headers, option) {
                 if (isNew) running++;
                 try {
                     if (!blocks.has(key)) {
-                        const resp = await req.get(currentUrl, {
-                            responseType: 'stream',
-                            timeout,
-                            ...(direct ? { proxy: false } : {}),
-                            headers: Object.assign({ Range: `bytes=${start}-${end}` }, currentHeaders),
-                        });
-                        const buf = await streamToBuffer(resp.data, timeout);
+                        const t0 = Date.now();
+                        const fetchSlice = async (signal) => {
+                            // 拖动/关流取消：会话级 controller 注册，close 时统一 abort 释放并发
+                            const sessionCtl = new AbortController();
+                            inflightControllers.add(sessionCtl);
+                            const onAbort = () => { try { sessionCtl.abort(); } catch (_) {} };
+                            if (signal) {
+                                if (signal.aborted) onAbort();
+                                else signal.addEventListener('abort', onAbort, {once: true});
+                            }
+                            try {
+                            const resp = await req.get(currentUrl, {
+                                responseType: 'stream',
+                                timeout,
+                                signal: sessionCtl.signal,
+                                ...(direct ? { proxy: false } : {}),
+                                headers: Object.assign({ Range: `bytes=${start}-${end}` }, currentHeaders),
+                            });
+                            return await streamToBuffer(resp.data, timeout);
+                            } finally { inflightControllers.delete(sessionCtl); }
+                        };
+                        // 慢块对冲：超过 P95 未回平行发第二份；hedge:false 关闭
+                        const buf = option.hedge === false
+                            ? await fetchSlice(undefined)
+                            : await hedged(fetchSlice, latency.p95());
+                        const ms = Date.now() - t0;
+                        latency.record(ms);
+                        aimd.onChunk(buf.length, ms);
+                        reportMetrics(metricKey, {addBytes: buf.length, addChunks: 1, cacheMiss: true,
+                            concurrency: aimd.current(), poolCap: poolSize, ...aimd.snapshot()});
                         blocks.set(key, buf);
                         inflightBytes += buf.length;
+                    } else {
+                        reportMetrics(metricKey, {cacheHit: true});
                     }
                     dlFail[key] = 0;
                     setTimeout(doDLTask, 3);
@@ -273,6 +304,7 @@ async function chunkStreamMemory(inReq, outResp, url, urlKey, headers, option) {
                             }
                         } catch (e) { console.error('[chunk-mem] refresh 失败:', e?.message || e); }
                     }
+                    aimd.onError();
                     dlFail[key] = (dlFail[key] || 0) + 1;
                     if (dlFail[key] <= MAX_RETRY) setTimeout(() => doDLTask(slice), 15 * dlFail[key]);
                     else { console.error(`[chunk-mem] ${start}-${end} 连续失败 ${dlFail[key]} 次，放弃`); giveUp.add(key); }
@@ -320,7 +352,7 @@ async function chunkStreamMemory(inReq, outResp, url, urlKey, headers, option) {
             }
         })();
     });
-    stream.on('close', () => { stop = true; });
+    stream.on('close', () => { stop = true; inflightControllers.forEach((c) => { try { c.abort(); } catch (_) {} }); });
     return stream;
 }
 
