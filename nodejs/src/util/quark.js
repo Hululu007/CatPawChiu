@@ -241,55 +241,6 @@ export async function getFilesByShareUrl(shareInfo) {
 
 const saveFileIdCaches = {};
 const quarkDirectCache = {};
-const quarkGuestCache = {};
-
-/**
- * 夸克免扫（2026-12-21，对齐免扫4K 的 QuarkDrive 匿名取链）：
- * 完全不带 Cookie，走 fr=wechat 公共通道直接拿分享文件 download_url，
- * 不登录、不转存、不占网盘空间。失败返回 null，由调用方报错。
- */
-async function getGuestDownload(shareId, stoken, fileId, fileToken, force) {
-    if (!shareId || !fileId) return null;
-    const cached = quarkGuestCache[fileId];
-    // force=true 用于直链过期时强制重新换链，跳过缓存
-    if (!force && cached && cached.expireAt > Date.now() + 60000) return cached.data;
-    try {
-        const headers = {
-            'User-Agent': baseHeader['User-Agent'],
-            Referer: 'https://pan.quark.cn',
-            Accept: 'application/json, text/plain, */*',
-            'Content-Type': 'application/json; charset=utf-8',
-        };
-        const opt = {headers, proxy: false, timeout: TIMEOUT_NORMAL, validateStatus: () => true};
-        const resp = await req.post(
-            'https://drive-pc.quark.cn/1/clouddrive/file/download?pr=pc&fr=wechat',
-            {
-                fids: [fileId],
-                fids_token: [fileToken || ''],
-                pwd_id: shareId,
-                stoken: stoken || '',
-                speedup_session: '',
-            },
-            opt,
-        );
-        const item = Array.isArray(resp.data?.data) ? resp.data.data[0] : resp.data?.data;
-        if (item?.download_url) {
-            // 游客直链同样缓存 10 分钟，避免重复换链
-            quarkGuestCache[fileId] = {data: item, expireAt: Date.now() + 10 * 60 * 1000};
-            return item;
-        }
-    } catch (e) {
-        console.warn('[quark] guest download failed:', e?.message || e);
-    }
-    return null;
-}
-
-/** 免扫直链请求头：不带 Cookie，Referer 给夸克域名，禁用压缩协商 */
-const guestStreamHeaders = {
-    'User-Agent': baseHeader['User-Agent'],
-    Referer: 'https://pan.quark.cn',
-    'Accept-Encoding': 'identity',
-};
 
 /**
  * 夸克提速：先用社交接口换 dl_token，再直接取分享文件 download_url，
@@ -479,47 +430,6 @@ export async function proxy(inReq, outResp) {
             outResp.redirect(downUrl);
             return;
         } else {
-            // 免扫线路：flag=free 时强制游客取链 + 无 Cookie 代理，不碰账号通道
-            if (flag == 'free') {
-                // quarkGuestCache 存的是 {data: item, expireAt} 包装，不能直接当 item 读
-                let guest = quarkGuestCache[ids[1]]?.data || null;
-                if (!guest) {
-                    guest = await getGuestDownload(shareId, decodeURIComponent(ids[0]), ids[1], ids[2]);
-                }
-                downUrl = guest?.download_url || '';
-                if (!downUrl) {
-                    outResp.code(502).send('夸克免扫取链失败，请重新打开分享或稍后重试');
-                    return;
-                }
-                // 游客直链过期（403/412）时强制重取新链，headers 保持游客头（不带 Cookie）
-                const refreshGuest = async () => {
-                    const fresh = await getGuestDownload(shareId, decodeURIComponent(ids[0]), ids[1], ids[2], true);
-                    if (fresh?.download_url) {
-                        quarkGuestCache[ids[1]] = {data: fresh, expireAt: Date.now() + 10 * 60 * 1000};
-                        return {url: fresh.download_url, headers: guestStreamHeaders};
-                    }
-                    return '';
-                };
-                return await chunkStream(
-                    inReq,
-                    outResp,
-                    downUrl,
-                    // 免扫与账号直链用不同 urlKey，避免共享 urlHeadCache / 分片缓存目录互相串数据
-                    `${ids[1]}-free`,
-                    guestStreamHeaders,
-                    // 分片大小/并发数读配置中心（chunkOption 里的 chunkKB/pool），不再硬编码覆盖。
-                    // 默认值已设成实测最快的 512KB×96；memory 是架构开关（内存分段），不暴露给用户。
-                    chunkOption('quark', {
-                        refreshUrl: refreshGuest,
-                        memory: true,
-                        startupChunkSize: 128 * 1024,
-                        startupBytes: 2 * 1024 * 1024,
-                        startupPoolSize: 16,
-                        // 游客通道单连接极慢（~0.1MB/s），分片读超时放宽避免被误杀重试
-                        timeout: 30000,
-                    }),
-                );
-            }
             const cachedDown = quarkDownloadingCache[ids[1]];
             // 没有 _cookie 快照（旧缓存）或已过期：强制重取，确保拿到绑定正确 __puus 的直链
             if (!cachedDown || cachedDown.expireAt < Date.now() || !cachedDown.data?._cookie) {
@@ -537,7 +447,7 @@ export async function proxy(inReq, outResp) {
                 return;
             }
             // 关键：锁定「签发这条直链时的 __puus」快照。全局 cookie 会被并发的 initQuark()
-            // 重置成 DB 旧值（免扫/其他线路请求都会触发），若下载用全局 cookie → 旧 __puus 打新直链 → 全部 412。
+            // 重置成 DB 旧值，若下载用全局 cookie → 旧 __puus 打新直链 → 全部 412。
             // 实测：新 cookie 32/32 全 206，旧 cookie 32/32 全 412。故整条流只用这份快照。
             let dlCookie = downData?._cookie || cookie;
             const accHeaders = () => Object.assign({Cookie: dlCookie}, baseHeader);
@@ -603,29 +513,6 @@ export async function play(inReq, outResp) {
         // 直链尝试抽出来：用户实测「极速」直链可播，而「原画」走官方转码会 loading failed。
         // 现在原画/极速/无限都优先直链，只是线路显示名按牛二式保留；直链失败再回退官方转码。
         const flagText = String(flag || '');
-        // 免扫：游客/匿名直链，不登录、不转存；失败直接报错，不回退账号转存/转码
-        if (/免扫/.test(flagText)) {
-            let direct = null;
-            try {
-                direct = await getGuestDownload(ids[0], ids[1], ids[2], ids[3]);
-            } catch (e) {
-                console.warn('[quark] 免扫取链失败:', e?.message || e);
-            }
-            if (!direct?.download_url) {
-                return {parse: 0, url: [], error: '夸克免扫取链失败（分享可能已失效或禁止访客取链）'};
-            }
-            const freeResult = {
-                parse: 0,
-                url: ['免扫', `${proxyUrl}/src/free/${ids[0]}/${encodeURIComponent(ids[1])}*${ids[2]}*${ids[3]}/.bin`],
-                header: guestStreamHeaders,
-            };
-            if (ids[4]) {
-                freeResult.extra = {
-                    subt: `${proxyUrl}/src/subt/${ids[0]}/${encodeURIComponent(ids[1])}*${ids[4]}*${ids[5]}/.bin`,
-                };
-            }
-            return freeResult;
-        }
         const directLabel = /极速/.test(flagText)
             ? '极速'
             : (/无限/.test(flagText) ? '无限' : '原画');

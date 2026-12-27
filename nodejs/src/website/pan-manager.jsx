@@ -145,7 +145,7 @@ export function PanLogin({pan, onChecked}) {
 
 const PLAY_MODE_LABELS = {free: '免扫', infinite: '无限', raw: '原画', fast: '极速'};
 const PLAY_MODE_HINTS = {
-  free: '免扫：游客/匿名直链，不登录、不转存、不占网盘空间，直接取分享文件地址（夸克免扫已自动拉高并发）',
+  free: '免扫：游客/匿名直链，不登录、不转存、不占网盘空间，直接取分享文件地址',
   infinite: '无限：换不限速直链 + 本地分段并发代理，速度快、不写自己网盘；偶发取链失败会自动回退转码',
   raw: '原画：不走直链接口，转存后取官方原画/转码线路，最稳但速度受账号与分享方限制',
   fast: '极速：移动原文件直链，支持 Range 预读与拖动',
@@ -154,8 +154,8 @@ const PLAY_MODE_HINTS = {
 /**
  * 网盘播放模式（多选：免扫 / 无限 / 原画 / 极速）+ 分片大小 + 并发数
  * 存在后端 /pans/list 对应网盘项上（playModes / chunkKB / pool），play() 每次实时读取，改完下一集生效。
- * 选中的模式会各生成一条详情页线路，例如只选「夸克免扫」只显示「夸克免扫」，
- * 同时选「夸克免扫 + 夸克无限」则两条都显示。
+ * 选中的模式会各生成一条详情页线路，例如只选「优汐免扫」只显示「优汐免扫」，
+ * 同时选「优汐免扫 + 优汐无限」则两条都显示。
  */
 export function PanPlaySetting({panKey, panName}) {
   const [cfg, setCfg] = useState({modes: ['infinite'], options: ['infinite', 'raw'], chunkKB: 1024, pool: 10});

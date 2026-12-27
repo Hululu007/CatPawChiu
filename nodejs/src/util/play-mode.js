@@ -28,16 +28,16 @@ export const PAN_PLAY_DEFAULTS = {
 };
 
 /**
- * 播放模式多选（2026-12-21 新增「免扫」）：
+ * 播放模式多选（2026-12-21 新增「免扫」；2026-12-27 按用户要求移除夸克免扫，夸克恢复为无限/原画）：
  *   每个网盘可同时启用多条线路，详情页只展开选中的线路，播放时按线路名后缀路由。
- *   free     免扫：游客/匿名直链，不登录、不转存（夸克/优汐/移动）
+ *   free     免扫：游客/匿名直链，不登录、不转存（仅优汐/移动）
  *   infinite 无限：登录态换不限速直链 + 本地分段并发代理
  *   raw      原画：转存 + 官方转码线路
  *   fast     极速：移动原文件直链（支持 Range/拖动）
  * 顺序即详情页线路顺序。
  */
 export const PAN_MODES = {
-    quark: ['free', 'infinite', 'raw'],
+    quark: ['infinite', 'raw'],
     uc: ['free', 'infinite', 'raw'],
     yidong: ['free', 'raw', 'fast'],
     baidu: ['infinite', 'raw'],
@@ -119,12 +119,13 @@ export function panPlayMode(panKey) {
 
 /**
  * 牛二式线路名会带「原画 / 极速 / 无限 / 免扫」，播放时按线路名强制选模式。
- * 「百度原画(无限)」同时含原画和无限，无限优先；「免扫」优先于无限/原画。
+ * 「百度原画(无限)」同时含原画和无限，无限优先；支持免扫的网盘里「免扫」优先于无限/原画。
  */
 export function playModeForFlag(flag, panKey) {
     const m = panPlayMode(panKey);
     const f = String(flag || '');
-    if (/免扫/.test(f)) return {...m, free: true, infinite: false};
+    // 仅对仍支持免扫的网盘（优汐/移动）生效；夸克已移除免扫，旧缓存里的「夸克免扫」按普通模式走
+    if (/免扫/.test(f) && (PAN_MODES[panKey] || []).includes('free')) return {...m, free: true, infinite: false};
     if (/无限|极速/.test(f)) return {...m, infinite: true};
     if (/原画/.test(f)) return {...m, infinite: false};
     return m;
