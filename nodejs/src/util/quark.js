@@ -477,10 +477,10 @@ export async function proxy(inReq, outResp) {
             };
             // 分片大小/并发数读配置中心（默认 512KB×96，实测最快），不再硬编码覆盖。
             // memory 是架构开关（内存分段，绕开磁盘 IO），不暴露给用户配置。
-            // 起播预热：首段用 128KB 小片（配置分片更小时自动取一半）+ 8 并发抢首帧。
-            // 注意必须显式给 startupChunkSize：默认 RAMP_UP.startupChunkSize=512KB，
-            // 与 256/512KB 分片相等或更大时会导致 rampUp=false（预热失效、起播直接拉满并发）。
-            const startupChunkSize = Math.min(128 * 1024, Math.max(64 * 1024, Math.floor(panPlayMode('quark').chunkKB * 1024 / 2)));
+            // 起播预热：仅在分片 > 128KB 时生效（首段降到 128KB 小片 + 8 并发抢首帧）；
+            // 默认 128KB 分片本身够小，再拆 64KB 预热反而多 1 轮请求、整体吞吐降约 6%
+            // （实测 128KB×32 无预热 6.0~6.3MB/s，有预热 5.8MB/s，首字节都在 0.55~0.65s）。
+            const startupChunkSize = Math.min(128 * 1024, panPlayMode('quark').chunkKB * 1024);
             const accChunk = chunkOption('quark', {
                 refreshUrl,
                 memory: true,

@@ -22,8 +22,10 @@ export const PAN_PLAY_DEFAULTS = {
     // 2026-12-22 实测：内存分段下 512KB × 96 并发吞吐最优（夸克账号直链 ~15-18MB/s）。
     // 2026-12-27 复测：夸克账号直链并发超过 32 后 CDN 会明显限速（96 并发只有 2.7MB/s，
     // 24 并发 5~10MB/s），分片 256KB 时慢块拖尾也更短，因此夸克默认改回 256KB × 24。
+    // 2026-12-27 晚复测：128KB × 32 三轮稳定 6.1~6.3MB/s，且单块拖尾最大间隙从 1.2~1.9s
+    // 降到 0.5~0.8s（256KB×24 只有 5.2~5.4MB/s），夸克默认再调为 128KB × 32。
     baidu: { chunkKB: 512, pool: 96 },
-    quark: { chunkKB: 256, pool: 24 },
+    quark: { chunkKB: 128, pool: 32 },
     uc: { chunkKB: 512, pool: 96 },
     guangyapan: { chunkKB: 128, pool: 20 },
 };
@@ -99,16 +101,16 @@ const clamp = (v, min, max, dft) => {
 /**
  * 某网盘实际生效的分片大小 / 并发数（配置中心与播放链路共用同一套归一化）。
  * 夸克：
- *   - 旧版默认 512KB × 96 已写进用户 DB，直接沿用会把 CDN 打限速（实测 2.7MB/s），
- *     这里识别旧默认并自动迁移到新默认 256KB × 24；
- *   - 并发封顶 32：超过后夸克 CDN 单连接急剧变慢，起播慢、播放卡顿。
+ *   - 旧版默认 512KB × 96 已写进用户 DB，直接沿用会把 CDN 打限速（实测 2.7MB/s）；
+ *     中间版本默认 256KB × 24 也已写进部分用户 DB，两者统一自动迁移到新默认 128KB × 32；
+ *   - 并发封顶 32：超过后夸克 CDN 单连接急剧变慢，起播慢、播放卡顿（128KB×48 拖尾达 3s）。
  */
 export function panChunkSettings(panKey, pan) {
     const dft = PAN_PLAY_DEFAULTS[panKey] || {chunkKB: 512, pool: 10};
     let chunkKB = clamp(pan?.chunkKB, 16, 10240, dft.chunkKB);
     let pool = clamp(pan?.pool, 1, 128, dft.pool);
     if (panKey === 'quark') {
-        if (chunkKB === 512 && pool === 96) {
+        if ((chunkKB === 512 && pool === 96) || (chunkKB === 256 && pool === 24)) {
             chunkKB = dft.chunkKB;
             pool = dft.pool;
         }
