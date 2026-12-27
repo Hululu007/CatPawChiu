@@ -110,7 +110,10 @@ const metrics = new Map();
 export function reportMetrics(key, patch) {
     if (!key) return;
     const now = Date.now();
-    const prev = metrics.get(key) || {key, bytes: 0, chunks: 0, cacheHits: 0, cacheMisses: 0, startedAt: now};
+    const stale = metrics.get(key);
+    const prev = (stale && now - stale.updatedAt < 10 * 60 * 1000)
+        ? stale
+        : {key, bytes: 0, chunks: 0, cacheHits: 0, cacheMisses: 0, startedAt: now};
     const next = {...prev, ...patch, updatedAt: now};
     if (patch?.addBytes) next.bytes = prev.bytes + patch.addBytes;
     if (patch?.addChunks) next.chunks = prev.chunks + patch.addChunks;

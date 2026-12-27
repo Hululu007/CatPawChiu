@@ -51,7 +51,8 @@ function stripHopHeaders(headers) {
   return out;
 }
 
-export {parseRange, pickResponseHeaders} from './range-util.js';
+import {parseRange, pickResponseHeaders} from './range-util.js';
+export {parseRange, pickResponseHeaders};
 function headSet(key, value) {
   headCache.delete(key);
   headCache.set(key, value);
@@ -293,9 +294,9 @@ async function downloadChunk(session, idx) {
   const attempts = Math.max(1, Number(session.retries || 0) + 1);
   const MAX_REFRESHES = 2;
   let refreshes = 0;
-  session._dlT0 = Date.now();
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let resp;
+    const dlT0 = Date.now();
     try {
       resp = await req.get(session.url, {
         responseType: 'stream',
@@ -314,7 +315,7 @@ async function downloadChunk(session, idx) {
       }
       await fs.promises.rename(tmp, finalFile);
       registerChunk(session, idx, finalFile, expected);
-      session.aimd?.onChunk(expected, Math.max(1, Date.now() - (session._dlT0 || Date.now())));
+      session.aimd?.onChunk(expected, Math.max(1, Date.now() - dlT0));
       reportMetrics('baidu', {addBytes: expected, addChunks: 1, cacheMiss: true,
         concurrency: session.aimd?.current(), poolCap: session.poolSize, ...(session.aimd?.snapshot() || {})});
       return finalFile;
