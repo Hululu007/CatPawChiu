@@ -138,6 +138,9 @@ export function panPlayMode(panKey) {
         pool,
         // 缺省开启预热；配置端显式关掉（rampUp:false）才走老逻辑
         rampUp: pan.rampUp !== false,
+        // 自适应并发/慢块对冲：缺省开，配置端 adaptive:false / hedge:false 可关
+        adaptive: pan.adaptive !== false,
+        hedge: pan.hedge !== false,
     };
 }
 
@@ -157,10 +160,10 @@ export function playModeForFlag(flag, panKey) {
 
 /** 拼 chunkStream 需要的 option，统一带 proxy:false（项目内请求不能走系统代理） */
 export function chunkOption(panKey, extra) {
-    const { chunkKB, pool, rampUp } = panPlayMode(panKey);
+    const { chunkKB, pool, rampUp, adaptive, hedge } = panPlayMode(panKey);
     // memory：走内存分段代理（绕开磁盘 .dl/.p IO，实测吞吐 +65%）。
     // 只对使用 chunkStream 的网盘有意义；百度 smart-chunk 会忽略该字段，无副作用。
-    const opt = { chunkSize: chunkKB * 1024, poolSize: pool, proxy: false, memory: true };
+    const opt = { chunkSize: chunkKB * 1024, poolSize: pool, proxy: false, memory: true, adaptive, hedge, panKey };
     if (rampUp) Object.assign(opt, RAMP_UP);
     return Object.assign(opt, extra);
 }

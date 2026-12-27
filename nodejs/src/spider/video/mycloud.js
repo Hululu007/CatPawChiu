@@ -231,6 +231,11 @@ export default {
         fastify.get('/proxy/:token/index.m3u8', handlePlaylist);
         fastify.get('/proxy/:token/r/:idx', handleResource);
         fastify.get('/proxy/:token/stream', handleStream);
+        // 速度可观测：当前线路实时吞吐/并发/缓存命中（配置端可直接拉取展示）
+        fastify.get('/proxy/metrics', async () => {
+            const {getMetrics} = await import('../../util/pan-speed.js');
+            return {lines: getMetrics()};
+        });
 
         fastify.post('/search', async (req, res) => {
             return res.send({page: 1, pagecount: 1, list: []});
