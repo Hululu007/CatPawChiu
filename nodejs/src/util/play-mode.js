@@ -20,9 +20,10 @@
  */
 export const PAN_PLAY_DEFAULTS = {
     // 2026-12-22 实测：内存分段下 512KB × 96 并发吞吐最优（夸克账号直链 ~15-18MB/s）。
-    // 三网盘统一用这组最快值；分片/并发仍可在配置中心覆盖。
+    // 2026-12-27 复测：夸克账号直链并发超过 32 后 CDN 会明显限速（96 并发只有 2.7MB/s，
+    // 24 并发 5~10MB/s），分片 256KB 时慢块拖尾也更短，因此夸克默认改回 256KB × 24。
     baidu: { chunkKB: 512, pool: 96 },
-    quark: { chunkKB: 512, pool: 96 },
+    quark: { chunkKB: 256, pool: 24 },
     uc: { chunkKB: 512, pool: 96 },
     guangyapan: { chunkKB: 128, pool: 20 },
 };
@@ -96,13 +97,34 @@ const clamp = (v, min, max, dft) => {
 };
 
 /**
+ * 某网盘实际生效的分片大小 / 并发数（配置中心与播放链路共用同一套归一化）。
+ * 夸克：
+ *   - 旧版默认 512KB × 96 已写进用户 DB，直接沿用会把 CDN 打限速（实测 2.7MB/s），
+ *     这里识别旧默认并自动迁移到新默认 256KB × 24；
+ *   - 并发封顶 32：超过后夸克 CDN 单连接急剧变慢，起播慢、播放卡顿。
+ */
+export function panChunkSettings(panKey, pan) {
+    const dft = PAN_PLAY_DEFAULTS[panKey] || {chunkKB: 512, pool: 10};
+    let chunkKB = clamp(pan?.chunkKB, 16, 10240, dft.chunkKB);
+    let pool = clamp(pan?.pool, 1, 128, dft.pool);
+    if (panKey === 'quark') {
+        if (chunkKB === 512 && pool === 96) {
+            chunkKB = dft.chunkKB;
+            pool = dft.pool;
+        }
+        if (pool > 32) pool = 32;
+    }
+    return {chunkKB, pool};
+}
+
+/**
  * 读某个网盘的播放模式。同步读全局清单，播放链路里可直接调用。
  * @param {string} panKey quark / uc / baidu / guangyapan
  */
 export function panPlayMode(panKey) {
     const pan = (globalThis.Pans || []).find((x) => x?.key === panKey) || {};
-    const dft = PAN_PLAY_DEFAULTS[panKey] || { chunkKB: 512, pool: 10 };
     const modes = normalizePlayModes(panKey, pan);
+    const {chunkKB, pool} = panChunkSettings(panKey, pan);
     return {
         // 多选后的已启用模式；单模式字段保留给老逻辑判断
         modes,
@@ -110,8 +132,8 @@ export function panPlayMode(panKey) {
         free: modes.includes('free'),
         raw: modes.includes('raw'),
         fast: modes.includes('fast'),
-        chunkKB: clamp(pan.chunkKB, 16, 10240, dft.chunkKB),
-        pool: clamp(pan.pool, 1, 128, dft.pool),
+        chunkKB,
+        pool,
         // 缺省开启预热；配置端显式关掉（rampUp:false）才走老逻辑
         rampUp: pan.rampUp !== false,
     };

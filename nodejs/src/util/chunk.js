@@ -217,17 +217,21 @@ async function chunkStreamMemory(inReq, outResp, url, urlKey, headers, option) {
 
     const nextSlice = () => {
         if (rampUp && rampDownPos >= 0 && rampDownPos < rampEnd) {
-            const s = [rampDownPos, Math.min(rampEnd, rampDownPos + startupChunkSize) - 1];
+            if (rampDownPos > byteEnd) { rampDownPos = -1; return null; }
+            const s = [rampDownPos, Math.min(rampEnd, byteEnd + 1, rampDownPos + startupChunkSize) - 1];
             rampDownPos += startupChunkSize;
             return s;
         }
-        if (downPos >= contentLength) return null;
-        const s = [downPos, Math.min(contentLength - 1, downPos + chunkSize - 1)];
+        // 有限 Range 请求只下到 byteEnd：播放器常先请求 0-1MB 探测/起播，
+        // 之前按 contentLength 一直预取，24/96 并发全在抢后面几十 MB，反而把首段拖慢。
+        if (downPos > byteEnd || downPos >= contentLength) return null;
+        const s = [downPos, Math.min(contentLength - 1, byteEnd, downPos + chunkSize - 1)];
         downPos += chunkSize;
         return s;
     };
     const curPool = () => (rampUp && readPos < rampEnd ? startupPool : poolSize);
-    const hasWork = () => downPos < contentLength || (rampUp && rampDownPos >= 0 && rampDownPos < rampEnd);
+    const hasWork = () => (downPos <= byteEnd && downPos < contentLength)
+        || (rampUp && rampDownPos >= 0 && rampDownPos < rampEnd && rampDownPos <= byteEnd);
 
     // 下载 worker：分片直接进内存 Map
     for (let i = 0; i < poolSize; i++) {

@@ -430,13 +430,23 @@ export async function proxy(inReq, outResp) {
             outResp.redirect(downUrl);
             return;
         } else {
-            const cachedDown = quarkDownloadingCache[ids[1]];
-            // 没有 _cookie 快照（旧缓存）或已过期：强制重取，确保拿到绑定正确 __puus 的直链
+            let cachedDown = quarkDownloadingCache[ids[1]];
+            // 没有 _cookie 快照（旧缓存）或已过期：确保拿到绑定正确 __puus 的直链。
+            // play() 刚取过直链会写进 quarkDirectCache，这里直接复用，避免代理再强制换一次链（多等 0.2~0.6s）。
             if (!cachedDown || cachedDown.expireAt < Date.now() || !cachedDown.data?._cookie) {
-                const down = await getShareDownloadFast(shareId, decodeURIComponent(ids[0]), ids[1], ids[2], true);
-                if (down) quarkDownloadingCache[ids[1]] = {data: down, expireAt: Date.now() + QUARK_DOWNLOAD_CACHE_TTL};
+                const direct = quarkDirectCache[ids[1]];
+                if (direct && direct.expireAt > Date.now() + 60000 && direct.data?._cookie) {
+                    cachedDown = {data: direct.data, expireAt: direct.expireAt};
+                    quarkDownloadingCache[ids[1]] = cachedDown;
+                } else {
+                    const down = await getShareDownloadFast(shareId, decodeURIComponent(ids[0]), ids[1], ids[2], true);
+                    if (down) {
+                        cachedDown = {data: down, expireAt: Date.now() + QUARK_DOWNLOAD_CACHE_TTL};
+                        quarkDownloadingCache[ids[1]] = cachedDown;
+                    }
+                }
             }
-            const downData = quarkDownloadingCache[ids[1]]?.data;
+            const downData = cachedDown?.data;
             downUrl = downData?.download_url || '';
             if (!downUrl) {
                 outResp.code(502).send('夸克取链失败，请重新打开分享或稍后重试');
@@ -467,12 +477,16 @@ export async function proxy(inReq, outResp) {
             };
             // 分片大小/并发数读配置中心（默认 512KB×96，实测最快），不再硬编码覆盖。
             // memory 是架构开关（内存分段，绕开磁盘 IO），不暴露给用户配置。
+            // 起播预热：首段用 128KB 小片（配置分片更小时自动取一半）+ 8 并发抢首帧。
+            // 注意必须显式给 startupChunkSize：默认 RAMP_UP.startupChunkSize=512KB，
+            // 与 256/512KB 分片相等或更大时会导致 rampUp=false（预热失效、起播直接拉满并发）。
+            const startupChunkSize = Math.min(128 * 1024, Math.max(64 * 1024, Math.floor(panPlayMode('quark').chunkKB * 1024 / 2)));
             const accChunk = chunkOption('quark', {
                 refreshUrl,
                 memory: true,
                 // 账号直链按节点限速，单分片可能超过 10s；放宽读超时避免被中止重试
                 timeout: 30000,
-                // 预热区 8 并发抢首帧
+                startupChunkSize,
                 startupBytes: 2 * 1024 * 1024,
                 startupPoolSize: 8,
             });

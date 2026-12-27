@@ -1,4 +1,4 @@
-import { PAN_PLAY_DEFAULTS, PAN_MODES, normalizePlayModes } from '../util/play-mode.js'
+import { PAN_MODES, normalizePlayModes, panChunkSettings } from '../util/play-mode.js'
 
 export const ALL_PANS = [
   {
@@ -129,20 +129,16 @@ export default async function pans(fastify) {
    */
   const PLAY_KEYS = ['quark', 'uc', 'baidu', 'guangyapan', 'yidong']
   const playView = (pan, key) => {
-    const dft = PAN_PLAY_DEFAULTS[key] || {chunkKB: 512, pool: 10}
-    const n = (v, min, max, d) => {
-      const x = Number(v)
-      return Number.isFinite(x) && x > 0 ? Math.max(min, Math.min(max, Math.round(x))) : d
-    }
     const modes = normalizePlayModes(key, pan)
+    const {chunkKB, pool} = panChunkSettings(key, pan)
     return {
       key,
       modes,
       options: PAN_MODES[key] || ['infinite', 'raw'],
       // 旧字段兼容：有 infinite 就算 infinite，否则有 raw 算 raw
       playMode: modes.includes('infinite') ? 'infinite' : (modes.includes('raw') ? 'raw' : 'infinite'),
-      chunkKB: n(pan?.chunkKB, 16, 10240, dft.chunkKB),
-      pool: n(pan?.pool, 1, 128, dft.pool),
+      chunkKB,
+      pool,
       // 起播预热：缺省开，显式 false 才关
       rampUp: pan?.rampUp !== false,
     }
@@ -180,11 +176,12 @@ export default async function pans(fastify) {
     } else {
       modes = normalizePlayModes(key, cur)
     }
+    const chunk = panChunkSettings(key, {...cur, chunkKB: b.chunkKB ?? cur.chunkKB, pool: b.pool ?? cur.pool})
     const patch = {
       playModes: modes,
       playMode: modes.includes('infinite') ? 'infinite' : (modes.includes('raw') ? 'raw' : 'infinite'),
-      chunkKB: playView({...cur, chunkKB: b.chunkKB ?? cur.chunkKB}, key).chunkKB,
-      pool: playView({...cur, pool: b.pool ?? cur.pool}, key).pool,
+      chunkKB: chunk.chunkKB,
+      pool: chunk.pool,
       rampUp: b.rampUp === undefined ? (cur.rampUp !== false) : !!b.rampUp,
     }
     let found = false
