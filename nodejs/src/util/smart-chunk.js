@@ -15,6 +15,7 @@ import fs from 'fs';
 import {PassThrough} from 'stream';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
+import {AimdController, reportMetrics} from './pan-speed.js';
 
 const CACHE_ROOT = join(process.env.NODE_PATH || '.', 'vod_cache_smart_baidu');
 const MAX_CACHE_BYTES = 100 * 1024 * 1024;
@@ -50,37 +51,7 @@ function stripHopHeaders(headers) {
   return out;
 }
 
-/** 回给客户端的响应头只放行白名单，避免把上游 set-cookie 等敏感头透传出去 */
-const RESPONSE_HEADER_WHITELIST = /^(content-type|content-disposition|content-encoding|cache-control|etag|last-modified|expires|accept-ranges|content-range|content-length|vary)$/i;
-export function pickResponseHeaders(headers) {
-  const out = {};
-  for (const [k, v] of Object.entries(headers || {})) {
-    if (RESPONSE_HEADER_WHITELIST.test(k)) out[k] = v;
-  }
-  return out;
-}
-
-export function parseRange(rangeHeader, total) {
-  if (!rangeHeader) return {start: 0, end: Math.max(0, total - 1), partial: false, unsatisfiable: false};
-  const h = String(rangeHeader).trim();
-  const suffix = /^bytes=-(\d+)$/.exec(h);
-  if (suffix) {
-    const n = Number(suffix[1]);
-    if (!Number.isFinite(n) || n <= 0 || total <= 0) {
-      return {start: 0, end: 0, partial: true, unsatisfiable: true};
-    }
-    return {start: Math.max(0, total - n), end: total - 1, partial: true, unsatisfiable: false};
-  }
-  const m = /^bytes=(\d+)-(\d*)$/.exec(h);
-  if (!m) return {start: 0, end: Math.max(0, total - 1), partial: false, unsatisfiable: false};
-  const start = Number(m[1]);
-  const end = m[2] ? Number(m[2]) : total - 1;
-  if (!Number.isFinite(start) || start >= total || (m[2] && (!Number.isFinite(end) || end < start))) {
-    return {start: 0, end: 0, partial: true, unsatisfiable: true};
-  }
-  return {start: Math.max(0, start), end: Math.min(total - 1, end), partial: true, unsatisfiable: false};
-}
-
+export {parseRange, pickResponseHeaders} from './range-util.js';
 function headSet(key, value) {
   headCache.delete(key);
   headCache.set(key, value);
@@ -145,7 +116,7 @@ function ensureHead(key, url, headers, timeout, refreshUrl) {
 }
 
 function pump(session) {
-  while (session.active < session.poolSize && session.queue.length) {
+  while (session.active < (session.aimd ? session.aimd.current() : session.poolSize) && session.queue.length) {
     const item = session.queue.shift();
     session.active++;
     Promise.resolve()
@@ -237,6 +208,7 @@ async function ensureSession(key, meta, option) {
     session.sourceOffset = meta.sourceOffset;
     session.chunkSize = option.chunkSize;
     session.poolSize = option.poolSize;
+    session.aimd = new AimdController({initial: option.poolSize, min: 4, max: option.poolSize, enabled: option.adaptive !== false});
     session.timeout = option.timeout;
     session.retries = option.retries;
     session.retryDelay = option.retryDelay;
@@ -254,6 +226,7 @@ async function ensureSession(key, meta, option) {
     sourceOffset: meta.sourceOffset,
     chunkSize: option.chunkSize,
     poolSize: option.poolSize,
+    aimd: new AimdController({initial: option.poolSize, min: 4, max: option.poolSize, enabled: option.adaptive !== false}),
     timeout: option.timeout,
     retries: option.retries,
     retryDelay: option.retryDelay,
@@ -320,6 +293,7 @@ async function downloadChunk(session, idx) {
   const attempts = Math.max(1, Number(session.retries || 0) + 1);
   const MAX_REFRESHES = 2;
   let refreshes = 0;
+  session._dlT0 = Date.now();
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let resp;
     try {
@@ -340,6 +314,9 @@ async function downloadChunk(session, idx) {
       }
       await fs.promises.rename(tmp, finalFile);
       registerChunk(session, idx, finalFile, expected);
+      session.aimd?.onChunk(expected, Math.max(1, Date.now() - (session._dlT0 || Date.now())));
+      reportMetrics('baidu', {addBytes: expected, addChunks: 1, cacheMiss: true,
+        concurrency: session.aimd?.current(), poolCap: session.poolSize, ...(session.aimd?.snapshot() || {})});
       return finalFile;
     } catch (e) {
       const status = e?.response?.status || e?.statusCode;
