@@ -11,7 +11,7 @@ import {createSmartUrl, cmsClassValidate} from '../util/smart-url.js';
 import {withSeeds} from './monitor-seed.js';
 
 const LABELS = {
-  duoduo: '多多', ouge: '欧歌',
+  labi: '蜡笔', duoduo: '多多', ouge: '欧歌',
   huajuan: '花卷', huban: '虎斑', xiaoban: '小班',
 };
 

@@ -77,6 +77,7 @@ import xiaotang from "./spider/video/xiaotang.js";
 import yuetingba from "./spider/video/yuetingba.js";
 import yitingshu from "./spider/video/yitingshu.js";
 import {getCache as getEmbyServers} from './website/emby.js';
+import {getCache as getLabi} from './website/labi.js';
 import {getCache as getDuoduo} from './website/duoduo.js';
 import {getCache as getOuge} from './website/ouge.js';
 import {getCache as getHuajuan} from './website/huajuan.js';
@@ -177,6 +178,7 @@ const buildSpiders = async (server) => {
     ];
     spiders.push(...fourKExtra);
     spiders.push(
+        DYXS2({key: 'labi', name: '蜡笔', getUrls: getLabi, dbPath: '/domainSpeed/labi'}),
         DYXS2({key: 'duoduo', name: '多多', getUrls: getDuoduo, dbPath: '/domainSpeed/duoduo'}),
         DYXS2({key: 'ouge', name: '欧歌', getUrls: getOuge, dbPath: '/domainSpeed/ouge'}),
         DYXS2({key: 'huajuan', name: '花卷', getUrls: getHuajuan, dbPath: '/domainSpeed/huajuan'}),

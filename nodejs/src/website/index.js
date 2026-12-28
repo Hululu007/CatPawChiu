@@ -24,6 +24,7 @@ import domainSpeed from "./domain-speed.js";
 import dudb from "./dudb.js";
 import jsFiles from "./js-files.js";
 import health from "./health.js";
+import labi from "./labi.js";
 import duoduo from "./duoduo.js";
 import ouge from "./ouge.js";
 import huajuan from "./huajuan.js";
@@ -141,6 +142,7 @@ export default async function website(fastify) {
   fastify.register(jsFiles, {prefix: '/js-files'})
   // 配置中心「体检」：汇总域名状态 + detail 形状告警，只读，不改站源线路
   fastify.register(health)
+  fastify.register(labi, {prefix: '/labi'})
   fastify.register(duoduo, {prefix: '/duoduo'})
   fastify.register(ouge, {prefix: '/ouge'})
   fastify.register(huajuan, {prefix: '/huajuan'})

@@ -2,6 +2,7 @@ import {forgetUrl} from '../util/fastest-url.js';
 import {getSmart} from '../util/smart-url.js';
 import {getCache as getWogg} from './wogg.js';
 import {getCache as getMuou} from './muou.js';
+import {getCache as getLabi} from './labi.js';
 import {getCache as getDuoduo} from './duoduo.js';
 import {getCache as getOuge} from './ouge.js';
 import {getCache as getHuajuan} from './huajuan.js';
@@ -15,6 +16,7 @@ import monitorSeed, {start as startMonitorSeed} from './monitor-seed.js';
 export const DOMAIN_SOURCES = {
   wogg: { key: '玩偶', getUrls: getWogg, dbPath: '/domainSpeed/wogg' },
   muou: { key: '木偶', getUrls: getMuou, dbPath: '/domainSpeed/muou' },
+  labi: { key: '蜡笔', getUrls: getLabi, dbPath: '/domainSpeed/labi' },
   duoduo: { key: '多多', getUrls: getDuoduo, dbPath: '/domainSpeed/duoduo' },
   ouge: { key: '欧歌', getUrls: getOuge, dbPath: '/domainSpeed/ouge' },
   huajuan: { key: '花卷', getUrls: getHuajuan, dbPath: '/domainSpeed/huajuan' },

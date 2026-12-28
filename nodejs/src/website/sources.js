@@ -30,6 +30,7 @@ const DOMAIN = (key, name, extra = {}) => ({
 const SOURCES = [
     DOMAIN('muou', '木偶'),
     DOMAIN('wogg', 'Wogg'),
+    DOMAIN('labi', '蜡笔'),
     DOMAIN('duoduo', '多多'),
     DOMAIN('ouge', '欧歌'),
     DOMAIN('huajuan', '花卷'),

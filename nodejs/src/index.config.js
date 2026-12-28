@@ -51,6 +51,7 @@ export default {
     },
     // 观影：账号密码登录型资源站（其余状态如 cookie/昵称落 DB /gying/ck）
     gying: {username: '', password: ''},
+    labi: {url: ''},
     duoduo: {url: ''},
     ouge: {url: ''},
     huajuan: {url: ''},

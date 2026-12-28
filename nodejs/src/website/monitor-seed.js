@@ -22,6 +22,7 @@ const ENDPOINTS = [
 const NAME_TO_ID = {
   '玩偶': 'wogg', '木偶': 'muou',
   '多多': 'duoduo', '欧哥': 'ouge', '花卷': 'huajuan', '虎斑': 'huban', '小斑': 'xiaoban',
+  '蜡笔': 'labi',
 };
 const ID_TO_NAME = Object.fromEntries(Object.entries(NAME_TO_ID).map(([k, v]) => [v, k]));
 
