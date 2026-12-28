@@ -13,7 +13,12 @@ const SMS_CLIENT_TYPE = 670;
 const SMS_CPID = 292;
 const SMS_APP_VERSION = 'mCloud_4.3.0_536';
 const SMS_DEVICE = `||9|${SMS_VERSION}|chrome||0||windows 10||zh-CN|||`;
+// 网页滑块验证码 SDK（/fe/captcha/captcha.js）的加密/设备信息实现：
+// - 请求/响应 AES-256-CBC（crypto-js 按 key 字节数选 AES-256），key 同为 32 字节的 SMS_AES_KEY
+// - 设备串格式：||3|7.17.7|devModel|devModel|visitorId||osVersion|屏宽X屏高|||base64(devModel)|
+const SMS_CAPTCHA_DEVICE = `||3|7.17.7|Win32|Win32|||Chrome 134|1920X1080|||${Buffer.from('Win32', 'utf8').toString('base64')}|`;
 const SMS_AES_KEY = Buffer.from('h7DLzCTAjn+altjy2a9E9FSt7AC6pmx1', 'utf8');
+const PUZZLE_KEY = Buffer.from('CREATPUZZLE03F9A', 'utf8');
 const md5 = s => crypto.createHash('md5').update(String(s)).digest('hex');
 const sha1 = s => crypto.createHash('sha1').update(String(s)).digest('hex');
 const clean = s => String(s || '').trim();
@@ -48,7 +53,7 @@ const smsHeaders = (body, extra = {}) => ({
 });
 const coolEncrypt = value => {
   const iv = crypto.randomBytes(16);
-  const cipher = crypto.createCipheriv('aes-128-cbc', SMS_AES_KEY, iv);
+  const cipher = crypto.createCipheriv('aes-256-cbc', SMS_AES_KEY, iv);
   const encrypted = Buffer.concat([cipher.update(typeof value === 'string' ? value : JSON.stringify(value), 'utf8'), cipher.final()]);
   return Buffer.concat([iv, encrypted]).toString('base64');
 };
@@ -56,10 +61,26 @@ const coolDecrypt = value => {
   if (value && typeof value === 'object') return value;
   const raw = Buffer.from(String(value || ''), 'base64');
   if (raw.length <= 16 || raw.length % 16) throw apiError({message: '移动云盘返回的加密数据格式错误'});
-  const decipher = crypto.createDecipheriv('aes-128-cbc', SMS_AES_KEY, raw.subarray(0, 16));
+  const decipher = crypto.createDecipheriv('aes-256-cbc', SMS_AES_KEY, raw.subarray(0, 16));
   const text = Buffer.concat([decipher.update(raw.subarray(16)), decipher.final()]).toString('utf8');
   try { return JSON.parse(text); } catch { throw apiError({message: '移动云盘加密响应解析失败'}); }
 };
+const randomAlnum = n => Array.from({length: n}, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 62)]).join('');
+/** 滑块距离编码（对齐网页端 encodePuzzleVerfyCode：AES-128-CBC，key CREATPUZZLE03F9A，随机 16 位 IV 拼在密文前再 base64） */
+const encodePuzzleVerfyCode = distance => {
+  const iv = Buffer.from(randomAlnum(16), 'utf8');
+  const cipher = crypto.createCipheriv('aes-128-cbc', PUZZLE_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(String(distance), 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, encrypted]).toString('base64');
+};
+/** 网页滑块验证码接口专用请求头（对齐 captcha.js 拦截器） */
+const captchaHeaders = () => ({
+  'Content-Type': 'application/json;charset=UTF-8',
+  'x-deviceinfo': SMS_CAPTCHA_DEVICE,
+  'x-yun-client-info': SMS_CAPTCHA_DEVICE,
+  'x-Nationcode': '+86',
+  'x-yun-app-channel': '10000034',
+});
 const decryptThirdLogin = value => {
   if (value && typeof value === 'object') return value;
   try {
@@ -262,45 +283,78 @@ export default async function yun(fastify) {
     res.send({code: 0, data: check});
   });
 
+  /**
+   * 获取滑块拼图（/verfycode）。返回背景图 + 拼图块，前端拖拽后把距离（原图坐标）交给 /send-code-captcha。
+   * 2026-12 起 139 短信登录强制滑块（getSmsCode 返回 200059554 请先获取滑块拼图验证码）。
+   */
+  const fetchPuzzle = async phone => {
+    const body = {account: phone, type: 2};
+    const r = await axios.post(`${SMS_BASE}/verfycode`, body, {timeout: TIMEOUT_NORMAL, validateStatus: () => true, proxy: false, headers: captchaHeaders()});
+    const d = r.data || {};
+    if (!d.success || !d.data?.picture || !d.data?.puzzle) throw apiError(d, '获取滑块验证码失败');
+    return {
+      picture: String(d.data.picture), puzzle: String(d.data.puzzle),
+      picWidth: Number(d.data.picWidth) || 680, picHeight: Number(d.data.picHeight) || 400,
+      puzzleWidth: Number(d.data.puzzleWidth) || 96, captchaType: 2
+    };
+  };
+
+  fastify.post('/captcha', async (req, res) => {
+    const phone = clean(req.body?.phone) || clean(await req.server.db.getObjectDefault('/yun/phone', ''));
+    if (!/^1[3456789]\d{9}$/.test(phone)) return res.send({code: 1, message: '请输入正确的中国大陆手机号'});
+    try {
+      res.send({code: 0, data: await fetchPuzzle(phone)});
+    } catch (e) {
+      res.send({code: 1, message: e?.message || '获取滑块验证码失败'});
+    }
+  });
+
+  const CAPTCHA_ERROR_TEXT = {
+    '200059552': '滑块未对准缺口，请重新拖动',
+    '200059553': '滑块验证失败，请刷新后重试',
+    '200059555': '滑块验证已过期，请刷新后重试',
+    '200059504': '滑块验证失败，请刷新后重试'
+  };
+
   const sendCode = async (req, res, withCaptcha = false) => {
     const phone = clean(req.body?.phone);
     if (!/^1[3456789]\d{9}$/.test(phone)) return res.send({code: 1, message: '请输入正确的中国大陆手机号'});
-    const loginRandom = withCaptcha
-      ? Number(clean(await req.server.db.getObjectDefault('/yun/smsLoginRandom', ''))) || Math.random()
-      : Math.random();
+    const loginRandom = Math.random();
     try {
       let data;
       if (withCaptcha) {
-        const verify = clean(req.body?.puzzleVerfycode ?? req.body?.puzzleVerfyCode);
+        // 优先用前端拖拽算出的距离（原图坐标），兼容旧调用直接传已编码的 puzzleVerfycode
+        const rawVerify = clean(req.body?.puzzleVerfycode ?? req.body?.puzzleVerfyCode);
+        const dist = req.body?.distance;
+        const verify = rawVerify || (dist !== undefined && dist !== null && Number.isFinite(Number(dist))
+          ? encodePuzzleVerfyCode(Math.max(0, Math.round(Number(dist)))) : '');
         if (!verify) return res.send({code: 1, message: '请先完成滑块验证'});
-        const payload = {phoneNumber: phone, reqType: 3, random: loginRandom, nationCode: '+86', clientType: SMS_CLIENT_TYPE,
-          captchaType: Number(req.body?.captchaType || 2), puzzleVerfycode: verify};
-        const clientInfo = clean(req.body?.clientInfo);
+        // 对齐网页 captcha.js：字段不含 captchaType，random 去掉小数点，hcy-cool-flag 触发整体加密
+        const payload = {clientType: SMS_CLIENT_TYPE, nationCode: '+86', phoneNumber: phone, reqType: 3,
+          random: String(Math.random()).replace('.', ''), puzzleVerfycode: verify};
         const r = await axios.post(`${SMS_BASE}/sms/getSmsCode`, coolEncrypt(payload), {timeout: TIMEOUT_SLOW, validateStatus: () => true, proxy: false,
-          headers: {'Content-Type': 'application/json;charset=UTF-8', 'hcy-cool-flag': '1', 'x-Nationcode': '+86',
-            'x-deviceinfo': clientInfo || SMS_DEVICE, 'x-yun-client-info': clientInfo || SMS_DEVICE, 'x-yun-app-channel': '10000034'}});
-        data = coolDecrypt(r.data);
+          headers: {...captchaHeaders(), 'hcy-cool-flag': '1'}});
+        const body = typeof r.data === 'string' ? coolDecrypt(r.data) : r.data;
+        data = parseResult(body);
       } else {
         const payload = {phoneNumber: phone, reqType: 3, random: loginRandom, nationCode: '+86', clientType: SMS_CLIENT_TYPE};
         const r = await axios.post(`${SMS_BASE}/sms/getSmsCode`, payload, {timeout: TIMEOUT_SLOW, validateStatus: () => true, proxy: false,
           headers: smsHeaders(payload, {'x-NationCode': '+86'})});
-        data = r.data?.data || r.data;
+        // 不能再取 r.data.data：失败响应里 data 只有 {captchaType}，会被误判为发送成功
+        data = parseResult(r.data || {});
       }
-      data = parseResult(data);
       await req.server.db.push('/yun/phone', phone);
       await req.server.db.push('/yun/smsLoginRandom', String(loginRandom));
       await req.server.db.push('/yun/smsRandom', clean(data?.random || loginRandom));
       res.send({code: 0, data: {sent: true}});
     } catch (e) {
-      const err = e?.response?.data ? (() => { try { return withCaptcha ? coolDecrypt(e.response.data) : (e.response.data.data || e.response.data); } catch { return {}; } })() : e;
-      const code = clean(err?.code ?? err?.status ?? err?.resultCode ?? err?.resultcode);
+      const code = clean(e?.yidongCode ?? e?.code ?? e?.status ?? e?.resultCode ?? e?.resultcode);
       if (code === '200059554') {
-        const captchaType = Number(err?.data?.captchaType || err?.result?.data?.captchaType || 2);
+        const captchaType = Number(e?.yidongData?.captchaType || 2);
         await req.server.db.push('/yun/phone', phone);
-        await req.server.db.push('/yun/smsLoginRandom', String(loginRandom));
         return res.send({code: 0, data: {captchaRequired: true, captchaType}});
       }
-      res.send({code: 1, message: err instanceof Error ? err.message : apiError(err, '发送验证码失败').message});
+      res.send({code: 1, message: CAPTCHA_ERROR_TEXT[code] || (e instanceof Error ? e.message : apiError(e, '发送验证码失败').message)});
     }
   };
   fastify.post('/send-code', async (req, res) => sendCode(req, res, false));

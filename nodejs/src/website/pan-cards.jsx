@@ -248,6 +248,103 @@ export function AliQrcodeCard({onChecked}) {
   )
 }
 
+/**
+ * 移动云盘滑块验证（对齐网页端 com-captcha-slider）：
+ * 后端 /yun/captcha 拉取背景图 + 拼图块，用户拖动拼图对准缺口，
+ * 提交的距离按原图坐标换算：distance = 拖动像素 * picWidth / 显示宽度。
+ */
+function YunCaptchaSlider({phone, onSuccess}) {
+  const DISPLAY_W = 340, KNOB = 44, RAIL_H = 40;
+  const [puzzle, setPuzzle] = React.useState(null);
+  const [drag, setDrag] = React.useState(0);
+  const [busy, setBusy] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const [round, setRound] = React.useState(0);
+  const dragRef = React.useRef(0);
+  const startX = React.useRef(0);
+  const maxDrag = DISPLAY_W - KNOB;
+
+  const load = async () => {
+    setLoading(true); setErr(''); setDrag(0); dragRef.current = 0;
+    try {
+      const r = await http.post('/yun/captcha', {phone}, {skipErrorToast: true});
+      setPuzzle(r);
+    } catch (e) {
+      setPuzzle(null);
+      setErr(e?.message || '获取滑块失败');
+    } finally { setLoading(false); }
+  };
+  useEffect(() => { load(); }, [round, phone]);
+
+  const submit = async (distance) => {
+    setBusy(true);
+    try {
+      await http.post('/yun/send-code-captcha', {phone, distance}, {skipErrorToast: true});
+      onSuccess && onSuccess();
+    } catch (e) {
+      setErr(e?.message || '验证失败，请重试');
+      setRound(r => r + 1);
+    } finally { setBusy(false); }
+  };
+
+  const onDown = e => {
+    if (busy || !puzzle) return;
+    startX.current = e.clientX - dragRef.current;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onMove = e => {
+    if (busy || !puzzle || e.buttons === 0) return;
+    const nd = Math.max(0, Math.min(maxDrag, e.clientX - startX.current));
+    dragRef.current = nd;
+    setDrag(nd);
+  };
+  const onUp = () => {
+    if (busy || !puzzle) return;
+    const px = dragRef.current;
+    if (px <= 0) return;
+    const distance = Math.round(px * puzzle.picWidth / DISPLAY_W);
+    submit(distance);
+  };
+
+  const displayH = puzzle ? Math.round(puzzle.picHeight * DISPLAY_W / puzzle.picWidth) : 200;
+
+  return (
+    <div style={{marginTop: 10}}>
+      {loading && <div style={{fontSize: 12, color: '#888', padding: '8px 0'}}>正在加载滑块验证…</div>}
+      {puzzle && (
+        <>
+          <div style={{position: 'relative', width: DISPLAY_W, maxWidth: '100%', height: displayH, overflow: 'hidden',
+            borderRadius: 8, border: '1px solid #ddd', background: '#f4f4f4'}}>
+            <img alt="" draggable={false} src={`data:image/png;base64,${puzzle.picture}`}
+                 style={{width: '100%', height: '100%', display: 'block', userSelect: 'none', pointerEvents: 'none'}}/>
+            <img alt="" draggable={false} src={`data:image/png;base64,${puzzle.puzzle}`}
+                 style={{position: 'absolute', left: drag, top: 0, height: '100%', width: 'auto', userSelect: 'none', pointerEvents: 'none'}}/>
+          </div>
+          <div style={{position: 'relative', width: DISPLAY_W, maxWidth: '100%', height: RAIL_H, marginTop: 10,
+            borderRadius: RAIL_H / 2, background: '#dfdfdf', opacity: busy ? 0.6 : 1}}>
+            <div onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => setRound(r => r + 1)}
+                 style={{position: 'absolute', left: drag, top: 0, width: KNOB, height: RAIL_H, borderRadius: '50%',
+                   background: '#fff', boxShadow: '0 0 6px 1px rgba(90,154,250,.6)', display: 'flex', alignItems: 'center',
+                   justifyContent: 'center', cursor: busy ? 'wait' : 'grab', touchAction: 'none', userSelect: 'none'}}>
+              <span style={{color: '#337ab7', fontSize: 16, lineHeight: 1}}>➜</span>
+            </div>
+          </div>
+          <div style={{fontSize: 12, color: err ? '#ff4d4f' : '#888', marginTop: 6, display: 'flex', justifyContent: 'space-between'}}>
+            <span>{err || '按住滑块拖动，将拼图对准缺口后松手'}</span>
+            <button className="qc-link" style={{fontSize: 12}} disabled={busy} onClick={() => setRound(r => r + 1)}>换一张</button>
+          </div>
+        </>
+      )}
+      {!puzzle && !loading && (
+        <div style={{fontSize: 12, color: '#ff4d4f'}}>
+          {err || '获取滑块失败'} <button className="qc-link" style={{fontSize: 12}} onClick={() => setRound(r => r + 1)}>重试</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 移动云盘：cookie 入库 + 有效期校验 + 一键续期 */
 export function YunCard({onChecked}) {
   const [data, setData] = React.useState('');
@@ -299,14 +396,13 @@ export function YunCard({onChecked}) {
     } finally { setBusy(false); }
   };
 
-  const sendSms = async (puzzleVerfycode = '') => {
+  const sendSms = async () => {
     setBusy(true);
     try {
-      const r = await http.post(puzzleVerfycode ? '/yun/send-code-captcha' : '/yun/send-code',
-        {phone, puzzleVerfycode}, {skipErrorToast: true});
+      const r = await http.post('/yun/send-code', {phone}, {skipErrorToast: true});
       if (r?.captchaRequired) {
         setCaptcha({type: r.captchaType || 2});
-        message.warning('移动要求滑块验证，请完成滑块后填入验证参数');
+        setSent(false);
       } else {
         setCaptcha(null); setSent(true); message.success('验证码已发送');
       }
@@ -362,10 +458,11 @@ export function YunCard({onChecked}) {
             <Button onClick={verifySms} loading={busy} type="primary">登录</Button>
           </div>
           {captcha && <div style={{marginTop: 10}}>
-            <Alert type="warning" showIcon message="需要滑块验证" description={`captchaType=${captcha.type}；完成滑块后把 puzzleVerfycode 填入下方重试。`}/>
-            <Input value={captcha.value || ''} onChange={e => setCaptcha({...captcha, value: e.target.value})}
-                   placeholder="puzzleVerfycode" style={{marginTop: 8}}/>
-            <Button size="small" style={{marginTop: 8}} onClick={() => sendSms(captcha.value)}>重新发送</Button>
+            <Alert type="warning" showIcon style={{marginBottom: 8}} message="需要完成安全验证"
+                   description="移动云盘要求先通过滑块验证，拖动下方拼图对准缺口后会自动发送短信验证码。"/>
+            <YunCaptchaSlider phone={phone} onSuccess={() => {
+              setCaptcha(null); setSent(true); message.success('验证码已发送，请查收短信');
+            }}/>
           </div>}
           {info && <div className="check-result" style={{marginTop: 10}}><StatusTags r={info}/></div>}
         </div>
