@@ -5,6 +5,7 @@
 // 站点成人向，归「十八」分类受「陌上尘」隐藏按钮控制。
 import req from '../../util/req.js';
 import {createHlsProxy} from '../../util/hls-proxy.js';
+import {createPosterHandler, posterProxyUrl} from '../../util/poster-proxy.js';
 import {TIMEOUT_NORMAL} from '../../util/timeouts.js';
 
 const KEY = 'xieyuzhongxin';
@@ -56,6 +57,25 @@ function fixPic(url) {
     s = s.replace('://thjpg12.top/', '://thjpg13.vip/');
     try { return new URL(s, HOST + '/').href; } catch { return s; }
 }
+
+// 图床分片域名互备：实测 sbzytpimg5.com:3519 已挂（ENOTFOUND），同路径在 7/8/10/11 上 200 同字节
+const SBZY_MIRRORS = ['sbzytpimg7.com', 'sbzytpimg8.com', 'sbzytpimg10.com', 'sbzytpimg11.com', 'sbzytpimg5.com'];
+function coverMirrors(url) {
+    try {
+        const u = new URL(url);
+        if (!/^sbzytpimg\d+\.com$/i.test(u.hostname)) return [];
+        return SBZY_MIRRORS.filter((h) => h !== u.hostname.toLowerCase()).map((h) => {
+            const x = new URL(u.href);
+            x.hostname = h;
+            return x.href;
+        });
+    } catch { return []; }
+}
+
+/** 封面统一走本机 /poster 代拉：图床多为被墙域名/非标准端口(:3519)/多镜像，客户端直连大面积裂图 */
+const proxyPics = (inReq, list) => list.map((v) => ({
+    ...v, vod_pic: v.vod_pic ? posterProxyUrl(inReq, '/poster', v.vod_pic) : '',
+}));
 
 // ---- 雷池 WAF：robot_verify 挑战 + cookie 缓存 ----
 let wafCookie = '';
@@ -184,17 +204,20 @@ export default {
             key: KEY, type: 3,
             headers: {'User-Agent': UA, Referer: HOST + '/'},
         });
+        // 封面经本机 /poster 代拉（图床被墙/非标准端口/多镜像互备）
+        const poster = createPosterHandler({referer: HOST + '/', mirror: coverMirrors});
+        fastify.get('/poster', poster);
         fastify.post('/init', async () => ({}));
-        fastify.post('/home', async () => {
+        fastify.post('/home', async (inReq) => {
             const html = await fetchCached(HOST + EP.home(1), 60 * 1000);
-            return {class: CLASSES, filters: {}, list: parseList(html).slice(0, 30)};
+            return {class: CLASSES, filters: {}, list: proxyPics(inReq, parseList(html).slice(0, 30))};
         });
         fastify.post('/category', async (inReq) => {
             const page = pageOf(inReq.body?.page);
             const tid = clean(inReq.body?.id || inReq.body?.tid);
             if (!/^\d+$/.test(tid)) return {page, pagecount: page, limit: 0, total: 0, list: []};
             const html = await fetchCached(HOST + EP.category(tid, page), 10 * 60 * 1000);
-            const list = parseList(html);
+            const list = proxyPics(inReq, parseList(html));
             const pagecount = list.length
                 ? parsePagecount(html, new RegExp(`vod-type-id-${tid}-pg-(\\d+)\\.htm`, 'g'), page)
                 : page;
@@ -207,7 +230,7 @@ export default {
             const encoded = encodeURIComponent(wd);
             const url = HOST + (page === 1 ? EP.search(encoded) : EP.searchPage(page, encoded));
             const html = await fetchCached(url, 2 * 60 * 1000);
-            const list = parseList(html);
+            const list = proxyPics(inReq, parseList(html));
             const pagecount = list.length
                 ? parsePagecount(html, /vod-search-pg-(\d+)-wd-/g, page)
                 : page;
@@ -223,7 +246,7 @@ export default {
                     : (/^\d+$/.test(id) ? HOST + EP.detail(id) : '');
                 if (!url) continue;
                 const html = await fetchHtml(url);
-                if (html && !WAF_RE.test(html)) list.push(parseDetail(id, url, html));
+                if (html && !WAF_RE.test(html)) list.push(...proxyPics(inReq, [parseDetail(id, url, html)]));
             }
             return {list};
         });

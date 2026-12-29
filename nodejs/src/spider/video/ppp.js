@@ -4,6 +4,7 @@
 
 import req from '../../util/req.js';
 import {createHlsProxy} from '../../util/hls-proxy.js';
+import {createPosterHandler, posterProxyUrl} from '../../util/poster-proxy.js';
 
 const KEY = 'ppp';
 const NAME = 'PPP';
@@ -90,9 +91,14 @@ function parsePagecount(html, page) {
     return Math.max(page, Number(m?.[1]) || page);
 }
 
-function pageResult(html, page) {
+/** 封面改走本机 /poster 代理：ppp.porn / cdn1.ppp.porn 在客户端网络常被拦截，直链会整片裂图 */
+const proxyPics = (inReq, list) => list.map((v) => ({
+    ...v, vod_pic: v.vod_pic ? posterProxyUrl(inReq, '/poster', v.vod_pic) : '',
+}));
+
+function pageResult(html, page, inReq) {
     if (html == null) return emptyPage(page);
-    const list = parseItems(html);
+    const list = proxyPics(inReq, parseItems(html));
     const pagecount = list.length ? parsePagecount(html, page) : page;
     return {page, pagecount, limit: 24, total: list.length ? pagecount * 24 : 0, list};
 }
@@ -151,25 +157,28 @@ async function detailOne(code) {
 export default {
     meta: {key: KEY, name: NAME, type: 3},
     api: async (fastify) => {
-        // 播放走 HLS 代理：出口择优 + 分片预取/缓存；封面直链不走 /pic
+        // 播放走 HLS 代理：出口择优 + 分片预取/缓存
         const proxy = createHlsProxy(fastify, {key: KEY, type: 3, headers: HEADERS, allowDirect: false});
+        // 封面经本机 /poster 代拉（带站点 Referer，失败回落本机代理出口）
+        const poster = createPosterHandler({referer: `${SITE}/`});
+        fastify.get('/poster', poster);
         fastify.post('/init', async () => ({}));
-        fastify.post('/home', async () => {
+        fastify.post('/home', async (inReq) => {
             const [cls, latest] = await Promise.all([
                 classes(),
                 getHtml('/new/').catch(() => null),
             ]);
-            return {class: cls, filters: {}, list: parseItems(latest).slice(0, 24)};
+            return {class: cls, filters: {}, list: proxyPics(inReq, parseItems(latest).slice(0, 24))};
         });
         fastify.post('/category', async (inReq) => {
             const page = pageOf(inReq.body?.page);
             const slug = clean(inReq.body?.id).toLowerCase();
             if (!slug || slug === 'new') {
-                return pageResult(await getHtml(`/new/${page > 1 ? `?from=${page}` : ''}`), page);
+                return pageResult(await getHtml(`/new/${page > 1 ? `?from=${page}` : ''}`), page, inReq);
             }
             if (!SLUG_RE.test(slug)) return emptyPage(page);
             return pageResult(
-                await getHtml(`/categories/${slug}/${page > 1 ? `?from=${page}` : ''}`), page);
+                await getHtml(`/categories/${slug}/${page > 1 ? `?from=${page}` : ''}`), page, inReq);
         });
         fastify.post('/search', async (inReq) => {
             const page = pageOf(inReq.body?.page);
@@ -178,7 +187,7 @@ export default {
             // 搜索分页参数是 from_videos，分类的 from 对搜索无效（实测）
             const html = await getHtml(
                 `/search/${encodeURIComponent(wd)}/${page > 1 ? `?from_videos=${page}` : ''}`);
-            return pageResult(html, page);
+            return pageResult(html, page, inReq);
         });
         fastify.post('/detail', async (inReq) => {
             const ids = (Array.isArray(inReq.body?.id) ? inReq.body.id : [inReq.body?.id])
@@ -186,7 +195,7 @@ export default {
             const list = [];
             for (const code of ids) {
                 const vod = await detailOne(code).catch(() => null);
-                if (vod) list.push(vod);
+                if (vod) list.push(...proxyPics(inReq, [vod]));
             }
             return {list};
         });

@@ -17,6 +17,8 @@ const COVER_PROXY_HOSTS = new Set([
     'img.picbf.com', 'ku.dzzui.com', 'assets.heimuer.tv', 'img.bdzyimg1.com',
     'gimg0.baidu.com', 'img.ffzy888.com', 'img.lzzyimg.com', 'pic.ry-pic.com',
     'ry-pic.com', 'nxog.top',
+    // 2026-12-29 蜡笔实测：直连全部 ECONNRESET，经本机代理出口可达
+    'img.feifeiimg.vip', 'p.bfp261112.com', 'fffgood.com', 'p.bfvp26.com',
 ]);
 // 国内直连常被 RST 的图床在代拉失败时可回落到本机代理出口（非本机环境端口不通会立即拒绝，毫秒级跳过）
 const LOCAL_PROXY_PORTS = [3066, 3065, 3067];
