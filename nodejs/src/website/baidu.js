@@ -6,7 +6,7 @@ import axios from "axios";
 import qrcode from "qrcode";
 import {emptyStatus, pickCookie, spaceText, staleStatus} from './pan-info.js';
 import {TIMEOUT_SLOW} from '../util/timeouts.js';
-import {envCredential} from '../util/credential-store.js';
+import {envCredential, envRenew} from '../util/credential-store.js';
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
@@ -34,6 +34,7 @@ export const getCache = async (server) => {
 export const setCache = async (server, value) => {
   const key = 'baidu_cookie';
   await server.db.push(`/baidu/${key}`, value);
+  if (value) envRenew('baidu_cookie', value);
 };
 
 /**

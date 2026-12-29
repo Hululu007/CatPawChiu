@@ -72,7 +72,7 @@ export function envCredential(envKey) {
     }
 }
 
-function envRenew(envKey, value) {
+export function envRenew(envKey, value) {
     try {
         globalThis.ENV?.set?.(envKey, value);
     } catch (_) {}
