@@ -5,6 +5,7 @@
 
 import {load} from 'cheerio';
 import {createHlsProxy} from '../../util/hls-proxy.js';
+import {createPosterHandler, posterProxyUrl} from '../../util/poster-proxy.js';
 import {getSmart} from '../../website/jku88-domains.js';
 
 const KEY = 'ai91';
@@ -56,6 +57,11 @@ async function getHtml(inReq, path) {
     hedgeAfter: 1500,
   });
   return {html: r.body, base: r.base};
+}
+
+/** 封面走本机 /poster 代理：图床 img.omutf.com 直连失败，需经代理出口 */
+function proxyPics(inReq, list) {
+  return list.map((v) => ({...v, vod_pic: v.vod_pic ? posterProxyUrl(inReq, '/poster', v.vod_pic) : ''}));
 }
 
 function items(html, base) {
@@ -113,7 +119,7 @@ async function category(req) {
   const pages = [...html.matchAll(new RegExp(`/type/${tid}-(\\d+)\\.html`, 'g'))]
     .map((m) => Number(m[1])).filter(Boolean);
   const pagecount = Math.max(page, ...(pages.length ? pages : [1]));
-  return {page, pagecount, limit: 24, total: 24 * pagecount, list: items(html, base)};
+  return {page, pagecount, limit: 24, total: 24 * pagecount, list: proxyPics(req, items(html, base))};
 }
 
 async function search(req) {
@@ -121,7 +127,7 @@ async function search(req) {
   const wd = clean(body.wd || body.key);
   if (!wd) return {page: 1, pagecount: 1, limit: 24, total: 0, list: []};
   const {html, base} = await getHtml(req, `/vodsearch/-------------.html?wd=${encodeURIComponent(wd)}`);
-  const list = items(html, base);
+  const list = proxyPics(req, items(html, base));
   return {page: 1, pagecount: 1, limit: 24, total: list.length, list};
 }
 
@@ -149,7 +155,7 @@ async function detail(req) {
       vod_play_url: m3u8 ? `正片$${m3u8}` : '',
     });
   }
-  return {list: out};
+  return {list: proxyPics(req, out)};
 }
 
 async function play(req, proxy) {
@@ -174,6 +180,8 @@ export default {
   meta: {key: KEY, name: NAME, type: 3},
   api: async (fastify) => {
     const proxy = createHlsProxy(fastify, {key: KEY, type: 3, headers: HEADERS, allowDirect: false});
+    const poster = createPosterHandler({referer: `${SITE}/`});
+    fastify.get('/poster', poster);
     fastify.post('/home', home);
     fastify.post('/category', category);
     fastify.post('/detail', detail);

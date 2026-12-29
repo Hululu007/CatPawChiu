@@ -65,7 +65,7 @@ async function getSession(server) {
         const deviceId = 'h5:' + (Math.random().toString(36).slice(2, 10));
         const resp = await axios.post(BASE + '/api/v1/auth/device',
             {deviceId, platform: 'h5'},
-            {headers: {'Content-Type': 'application/json', 'User-Agent': UA, Origin: BASE, Referer: BASE + '/', Accept: 'application/json'}, timeout: TIMEOUT_NORMAL, validateStatus: () => true});
+            {headers: {'Content-Type': 'application/json', 'User-Agent': UA, Origin: BASE, Referer: BASE + '/', Accept: 'application/json'}, timeout: TIMEOUT_NORMAL, validateStatus: () => true, proxy: false});
         const token = text(resp.data?.token);
         if (!token) throw new Error('禁果注册失败' + (resp.status !== 200 ? ` HTTP ${resp.status}` : ''));
         sessionCache = {token, deviceId, at: Date.now()};
@@ -87,6 +87,7 @@ async function api(server, path, query = {}) {
         headers: {'User-Agent': UA, Origin: BASE, Referer: BASE + '/', Accept: 'application/json', Authorization: 'Bearer ' + s.token},
         timeout: TIMEOUT_NORMAL,
         validateStatus: () => true,
+        proxy: false,
     });
     if (resp.status < 200 || resp.status >= 300) throw new Error(`HTTP ${resp.status} @ ${path}`);
     return resp.data;

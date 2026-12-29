@@ -209,6 +209,10 @@ export function createHlsProxy(fastify, options = {}) {
   const headers = options.headers || {};
   const CACHE_MAX = options.cacheMax || 80;
   const CACHE_TTL = options.cacheTtl || 5 * 60 * 1000;
+  // 签名清单（如 JavRate 的 token/expires 只在 master 的 query 上）：展开子清单与改写分片/密钥时
+  // 若目标地址自身没有 query，则继承父清单 query。默认关闭，避免影响无需签名的站源。
+  const propagateQuery = Boolean(options.propagateQuery);
+  const segmentTimeout = options.segmentTimeout ?? 9000;
   const SEG_CACHE = new Map();   // url -> {buf, ct, at}
   const PLAYLISTS = new Map();   // sid -> {urls, ref, at}
   const INFLIGHT = new Map();    // url -> Promise
@@ -237,7 +241,7 @@ export function createHlsProxy(fastify, options = {}) {
       headers: {...headers, ...(ref ? {Referer: ref} : {})},
       responseType: 'arraybuffer',
       binary: true,
-      timeout: 9000,
+      timeout: segmentTimeout,
       hedge,
     });
   }
@@ -267,49 +271,66 @@ export function createHlsProxy(fastify, options = {}) {
     const ref = String(inReq?.query?.ref || '').trim() || urlOrigin(m3u8Url);
     const origin = reqOrigin(inReq);
     const sid = `h${++sidSeq}`;
+    // 部分 CDN（如 91网址 m3u8 域名）经代理出口会间歇性 502，清单请求重试几次再放弃
+    const fetchPlaylist = async (u) => {
+      let lastErr;
+      for (let i = 0; i < 3; i++) {
+        try {
+          return String((await fetcher.get(u, {
+            headers: {...headers, ...(ref ? {Referer: ref} : {})},
+            timeout: 15000,
+          })).data || '');
+        } catch (e) {
+          lastErr = e;
+          if (i < 2) await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+      throw lastErr;
+    };
 
     try {
-      let text = String((await fetcher.get(m3u8Url, {
-        headers: {...headers, ...(ref ? {Referer: ref} : {})},
-        timeout: 15000,
-      })).data || '');
+      let text = await fetchPlaylist(m3u8Url);
       if (!text.includes('#EXTM3U')) return reply.code(502).send('invalid playlist');
       // master playlist：展开第一条子流，避免客户端再处理根相对路径
       if (/#EXT-X-STREAM-INF/i.test(text)) {
         const lines = text.replace(/\r\n/g, '\n').split('\n');
+        const parentQuery = new URL(m3u8Url).search;
         let sub = '';
         for (let i = 0; i < lines.length; i++) {
           if (/^#EXT-X-STREAM-INF/i.test(lines[i])) {
             for (let j = i + 1; j < lines.length; j++) {
               const t = lines[j].trim();
-              if (t && !t.startsWith('#')) { sub = new URL(t, m3u8Url).toString(); break; }
+              if (t && !t.startsWith('#')) {
+                sub = new URL(t, m3u8Url).toString();
+                if (propagateQuery && parentQuery && !sub.includes('?')) sub += parentQuery;
+                break;
+              }
             }
             if (sub) break;
           }
         }
         if (!sub) return reply.code(502).send('no variant stream');
-        text = String((await fetcher.get(sub, {
-          headers: {...headers, ...(ref ? {Referer: ref} : {})},
-          timeout: 15000,
-        })).data || '');
+        text = await fetchPlaylist(sub);
         m3u8Url = sub;
       }
       const out = [];
       const segUrls = [];
       const keyUrls = [];
+      const query = propagateQuery ? new URL(m3u8Url).search : '';
+      const keepQuery = (u) => (query && !u.includes('?') ? u + query : u);
       for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
         const t = line.trim();
         if (!t) continue;
         if (t.startsWith('#')) {
           out.push(line.replace(/URI="([^"]+)"/i, (_all, uri) => {
             let abs;
-            try { abs = new URL(uri, m3u8Url).toString(); } catch { return _all; }
+            try { abs = keepQuery(new URL(uri, m3u8Url).toString()); } catch { return _all; }
             keyUrls.push(abs);
             return `URI="${mediaUrl(origin, abs, ref, sid)}"`;
           }));
         } else {
           let abs;
-          try { abs = new URL(t, m3u8Url).toString(); } catch { continue; }
+          try { abs = keepQuery(new URL(t, m3u8Url).toString()); } catch { continue; }
           segUrls.push(abs);
           out.push(mediaUrl(origin, abs, ref, sid));
         }
@@ -368,7 +389,13 @@ export function createHlsProxy(fastify, options = {}) {
         }
         return sendBuf(hit.buf, hit.ct, true);
       }
-      const data = await fetchSegment(raw, ref, true);
+      let data;
+      try {
+        data = await fetchSegment(raw, ref, true);
+      } catch (e) {
+        // 分片偶发 502/超时：同一出口组再试一次（fetcher 会按失败次数自动换出口）
+        data = await fetchSegment(raw, ref, true);
+      }
       cachePut(raw, data);
       const pl = PLAYLISTS.get(sid);
       if (pl) {
@@ -387,8 +414,9 @@ export function createHlsProxy(fastify, options = {}) {
 
   return {
     fetcher,
-    proxyUrl(inReq, m3u8Url) {
-      return `${reqOrigin(inReq)}/spider/${key}/${type}/hls?url=${encodeURIComponent(m3u8Url)}`;
+    proxyUrl(inReq, m3u8Url, ref = '') {
+      const base = `${reqOrigin(inReq)}/spider/${key}/${type}/hls?url=${encodeURIComponent(m3u8Url)}`;
+      return ref ? `${base}&ref=${encodeURIComponent(ref)}` : base;
     },
   };
 }

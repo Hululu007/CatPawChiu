@@ -5,6 +5,7 @@
 
 import {load} from 'cheerio';
 import {createHlsProxy} from '../../util/hls-proxy.js';
+import {createPosterHandler, posterProxyUrl} from '../../util/poster-proxy.js';
 import {getSmart} from '../../website/jku88-domains.js';
 
 const KEY = 'wz91';
@@ -64,6 +65,11 @@ async function getHtml(inReq, path) {
     hedgeAfter: 1500,
   });
   return {html: r.body, base: r.base};
+}
+
+/** 封面走本机 /poster 代理：图床 img.cdn202612.com 直连失败/502，需经代理出口 */
+function proxyPics(inReq, list) {
+  return list.map((v) => ({...v, vod_pic: v.vod_pic ? posterProxyUrl(inReq, '/poster', v.vod_pic) : ''}));
 }
 
 function items(html, base) {
@@ -169,7 +175,7 @@ async function category(req) {
   const {html, base} = await getHtml(req, categoryUrl(tid, page));
   const pages = [...html.matchAll(pagePattern(tid))].map((m) => Number(m[1])).filter(Boolean);
   const pagecount = Math.max(page, ...(pages.length ? pages : [1]));
-  return {page, pagecount, limit: 40, total: 40 * pagecount, list: items(html, base)};
+  return {page, pagecount, limit: 40, total: 40 * pagecount, list: proxyPics(req, items(html, base))};
 }
 
 async function search(req) {
@@ -177,7 +183,7 @@ async function search(req) {
   const wd = clean(body.wd || body.key);
   if (!wd) return {page: 1, pagecount: 1, limit: 40, total: 0, list: []};
   const {html, base} = await getHtml(req, `/search/keyword/wd/${encodeURIComponent(wd)}.html`);
-  const list = items(html, base);
+  const list = proxyPics(req, items(html, base));
   return {page: 1, pagecount: 1, limit: 40, total: list.length, list};
 }
 
@@ -232,7 +238,7 @@ async function detail(req) {
       vod_play_url: m3u8 ? `正片$${m3u8}` : '',
     });
   }
-  return {list: out};
+  return {list: proxyPics(req, out)};
 }
 
 async function play(req, proxy) {
@@ -256,7 +262,13 @@ async function test(inReq) {
 export default {
   meta: {key: KEY, name: NAME, type: 3},
   api: async (fastify) => {
-    const proxy = createHlsProxy(fastify, {key: KEY, type: 3, headers: HEADERS, allowDirect: false});
+    // 该站 CDN（m3u8.cdn202612.com / img.cdn202612.com）只有 Karing 3066 出口可达，
+    // 3067/3065 固定 502、直连超时，固定单出口避免每次播放/加载封面在坏出口上白等
+    const proxy = createHlsProxy(fastify, {
+      key: KEY, type: 3, headers: HEADERS, allowDirect: false, ports: [3066],
+    });
+    const poster = createPosterHandler({referer: `${SITE}/`, proxyPorts: [3066]});
+    fastify.get('/poster', poster);
     fastify.post('/home', home);
     fastify.post('/category', category);
     fastify.post('/detail', detail);

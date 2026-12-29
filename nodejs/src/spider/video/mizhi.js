@@ -18,6 +18,7 @@
 import {load} from 'cheerio';
 import req from '../../util/req.js';
 import {assertSafeUrl} from '../../util/safe-url.js';
+import {createPosterHandler, posterProxyUrl} from '../../util/poster-proxy.js';
 import {smart} from '../../website/mizhi.js';
 
 const KEY = 'mizhi';
@@ -65,6 +66,11 @@ async function fetchHtml(inReq, path, extra = {}) {
     hedgeAfter: 900,
   });
   return {html: r.body, base: r.base};
+}
+
+/** 封面走本机 /poster 代理：列表图床 img.omutf.com 直连失败，需经代理出口 */
+function proxyPics(inReq, list) {
+  return list.map((v) => ({...v, vod_pic: v.vod_pic ? posterProxyUrl(inReq, '/poster', v.vod_pic) : ''}));
 }
 
 /** 从 a.sp-card（分类/首页列表）解析 */
@@ -128,7 +134,7 @@ async function category(inReq) {
   const seen = new Set();
   const uniq = list.filter((x) => !seen.has(x.vod_id) && seen.add(x.vod_id));
   const pagecount = Math.max(page, maxPage($));
-  return {page, pagecount, limit: uniq.length, total: 0, list: uniq};
+  return {page, pagecount, limit: uniq.length, total: 0, list: proxyPics(inReq, uniq)};
 }
 
 async function search(inReq) {
@@ -142,7 +148,7 @@ async function search(inReq) {
   const list = $('li.sp-res').toArray().map((r) => parseResult($, r, base)).filter(Boolean);
   const seen = new Set();
   const uniq = list.filter((x) => !seen.has(x.vod_id) && seen.add(x.vod_id));
-  return {page, pagecount: Math.max(page, maxPage($)), limit: uniq.length, total: 0, list: uniq};
+  return {page, pagecount: Math.max(page, maxPage($)), limit: uniq.length, total: 0, list: proxyPics(inReq, uniq)};
 }
 
 async function detail(inReq) {
@@ -172,7 +178,7 @@ async function detail(inReq) {
       vod_play_url: playHref ? `正片$${playId}` : '',
     });
   }
-  return {list: out};
+  return {list: proxyPics(inReq, out)};
 }
 
 // ─── 服务端 HLS 全链路代理 ────────────────────────────────────────────────
@@ -473,6 +479,8 @@ async function test(inReq) {
 export default {
   meta: {key: KEY, name: NAME, type: 3},
   api: async (fastify) => {
+    const poster = createPosterHandler({referer: 'https://18811.mizhi18.xyz/'});
+    fastify.get('/poster', poster);
     fastify.post('/home', home);
     fastify.post('/category', category);
     fastify.post('/detail', detail);

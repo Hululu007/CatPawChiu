@@ -72,12 +72,17 @@ async function fetchCoverBytes(url, referer, proxyCfg = false) {
     }
 }
 
-async function fetchWithFallback(urls, referer) {
+async function fetchWithFallback(urls, referer, ports = LOCAL_PROXY_PORTS) {
     for (const url of urls) {
         const direct = await fetchCoverBytes(url, referer, false);
         if (direct.ok) return direct;
         if (!direct.netFail) continue;
-        for (const port of LOCAL_PROXY_PORTS) {
+        for (const port of ports) {
+            const hit = await fetchCoverBytes(url, referer, {host: '127.0.0.1', port, protocol: 'http'});
+            if (hit.ok) return hit;
+        }
+        // 图床 CDN 偶发 502/超时：经代理端口再兜一轮
+        for (const port of ports) {
             const hit = await fetchCoverBytes(url, referer, {host: '127.0.0.1', port, protocol: 'http'});
             if (hit.ok) return hit;
         }
@@ -99,8 +104,9 @@ export function posterProxyUrl(inReq, assetPath, targetUrl) {
  * @param {object} opt
  * @param {string} [opt.referer] 抓图时携带的 Referer（站点根地址）
  * @param {(url:string)=>string[]} [opt.mirror] 返回同图镜像候选地址（按优先级）
+ * @param {number[]} [opt.proxyPorts] 自定义代理出口端口顺序（默认 3066/3067/3065）
  */
-export function createPosterHandler({referer = '', mirror = null} = {}) {
+export function createPosterHandler({referer = '', mirror = null, proxyPorts = null} = {}) {
     const cache = new Map();
     const pending = new Map();
 
@@ -132,7 +138,7 @@ export function createPosterHandler({referer = '', mirror = null} = {}) {
                         urls = [...urls, ...extra];
                     } catch { /* 镜像生成失败不影响原图 */ }
                 }
-                const got = await fetchWithFallback(urls, referer);
+                const got = await fetchWithFallback(urls, referer, proxyPorts || LOCAL_PROXY_PORTS);
                 if (got) {
                     if (cache.size >= 300) {
                         const keys = [...cache.keys()].slice(0, 100);

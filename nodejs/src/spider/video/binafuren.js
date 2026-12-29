@@ -7,6 +7,7 @@
 // 站点成人向，与项目 GetAV 同类，仅做通用影视源接口适配。
 
 import {createExitFetcher, createHlsProxy} from '../../util/hls-proxy.js';
+import {createPosterHandler, posterProxyUrl} from '../../util/poster-proxy.js';
 
 const KEY = 'binafuren';
 const NAME = '碧娜夫人';
@@ -68,6 +69,11 @@ function mapItem(v) {
   };
 }
 
+/** 封面走本机 /poster 代理：图床 lfwyxiwxwx.com 直连失败，需经代理出口 */
+function proxyPics(inReq, list) {
+  return list.map((v) => ({...v, vod_pic: v.vod_pic ? posterProxyUrl(inReq, '/poster', v.vod_pic) : ''}));
+}
+
 /** 从 vod_play_url 里剥出真实 m3u8 直链 */
 function extractM3u8(playUrl) {
   const s = String(playUrl || '');
@@ -98,7 +104,7 @@ async function category(req) {
   const tid = String(body.id ?? body.tid ?? '43').trim() || '43';
   const url = `${SITE}/vodlist/type/${encodeURIComponent(tid)}/keyword/all/orderby/default/page/${page}.html`;
   const j = await fetchData(url);
-  const list = (j?.request_data?.list || []).map(mapItem).filter(Boolean);
+  const list = proxyPics(req, (j?.request_data?.list || []).map(mapItem).filter(Boolean));
   const total = Number(j?.request_data?.total) || 0;
   const limit = Number(j?.limit) || list.length || 20;
   return {page, pagecount: Math.max(page, Math.ceil(total / limit) || 1), limit, total, list};
@@ -111,7 +117,7 @@ async function search(req) {
   if (!wd) return {page, pagecount: page, limit: 20, total: 0, list: []};
   const url = `${SITE}/vodlist/type/all/keyword/${encodeURIComponent(wd)}/orderby/default/page/${page}.html`;
   const j = await fetchData(url);
-  const list = (j?.request_data?.list || []).map(mapItem).filter(Boolean);
+  const list = proxyPics(req, (j?.request_data?.list || []).map(mapItem).filter(Boolean));
   const total = Number(j?.request_data?.total) || 0;
   const limit = Number(j?.limit) || list.length || 20;
   return {page, pagecount: Math.max(page, Math.ceil(total / limit) || 1), limit, total, list};
@@ -140,7 +146,7 @@ async function detail(req) {
       vod_play_url: m3u8 ? `正片$${m3u8}` : '',
     });
   }
-  return {list: out};
+  return {list: proxyPics(req, out)};
 }
 
 async function play(req, proxy) {
@@ -165,6 +171,8 @@ export default {
   meta: {key: KEY, name: NAME, type: 3},
   api: async (fastify) => {
     const proxy = createHlsProxy(fastify, {key: KEY, type: 3, headers: HEADERS});
+    const poster = createPosterHandler({referer: `${SITE}/`});
+    fastify.get('/poster', poster);
     fastify.post('/home', home);
     fastify.post('/category', category);
     fastify.post('/detail', detail);

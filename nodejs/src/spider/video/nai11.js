@@ -5,6 +5,7 @@
 
 import {load} from 'cheerio';
 import {createHlsProxy} from '../../util/hls-proxy.js';
+import {createPosterHandler, posterProxyUrl} from '../../util/poster-proxy.js';
 import {getSmart} from '../../website/jku88-domains.js';
 
 const KEY = 'nai11';
@@ -53,6 +54,11 @@ async function getHtml(inReq, path) {
     hedgeAfter: 1500,
   });
   return {html: r.body, base: r.base};
+}
+
+/** 封面走本机 /poster 代理：图床（q.da251109.top / guzwiayz.com 等）直连失败，需经代理出口 */
+function proxyPics(inReq, list) {
+  return list.map((v) => ({...v, vod_pic: v.vod_pic ? posterProxyUrl(inReq, '/poster', v.vod_pic) : ''}));
 }
 
 function items(html, base) {
@@ -111,7 +117,7 @@ async function category(req) {
   const pages = [...html.matchAll(new RegExp(`/f/${tid}/(\\d+)/`, 'g'))]
     .map((m) => Number(m[1])).filter(Boolean);
   const pagecount = Math.max(page, ...(pages.length ? pages : [1]));
-  return {page, pagecount, limit: 20, total: 20 * pagecount, list: items(html, base)};
+  return {page, pagecount, limit: 20, total: 20 * pagecount, list: proxyPics(req, items(html, base))};
 }
 
 async function search(req) {
@@ -119,7 +125,7 @@ async function search(req) {
   const wd = clean(body.wd || body.key);
   if (!wd) return {page: 1, pagecount: 1, limit: 20, total: 0, list: []};
   const {html, base} = await getHtml(req, `/index.php?m=vod-search-pg-1-wd-${encodeURIComponent(wd)}.html`);
-  const list = items(html, base);
+  const list = proxyPics(req, items(html, base));
   return {page: 1, pagecount: 1, limit: 20, total: list.length, list};
 }
 
@@ -137,7 +143,7 @@ async function detail(req) {
     if (!pic) {
       pic = clean($('img[src]').toArray()
         .map((el) => $(el).attr('src') || '')
-        .find((s) => /^https?:\/\//i.test(s) && /upload\/vod|poster/i.test(s)) || '');
+        .find((s) => /^https?:\/\//i.test(s) && !/template|logo|icon|avatar|loading/i.test(s)) || '');
     }
     const {html: phtml} = await getHtml(req, `/play/${id}/1/1/`);
     const lines = decodeMacUrl(phtml);
@@ -158,7 +164,7 @@ async function detail(req) {
       vod_play_url: url,
     });
   }
-  return {list: out};
+  return {list: proxyPics(req, out)};
 }
 
 async function play(req, proxy) {
@@ -183,6 +189,8 @@ export default {
   meta: {key: KEY, name: NAME, type: 3},
   api: async (fastify) => {
     const proxy = createHlsProxy(fastify, {key: KEY, type: 3, headers: HEADERS, allowDirect: false});
+    const poster = createPosterHandler({referer: `${SITE}/`});
+    fastify.get('/poster', poster);
     fastify.post('/home', home);
     fastify.post('/category', category);
     fastify.post('/detail', detail);

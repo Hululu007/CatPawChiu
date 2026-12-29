@@ -3,6 +3,7 @@
 
 import req from '../../util/req.js';
 import {createHlsProxy} from '../../util/hls-proxy.js';
+import {createPosterHandler, posterProxyUrl} from '../../util/poster-proxy.js';
 
 const KEY = 'fycr';
 const NAME = '绯夜';
@@ -37,11 +38,11 @@ async function api(params) {
 const clean = (v) => String(v ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 const pageOf = (v) => Math.max(1, Number.parseInt(v, 10) || 1);
 
-// 封面直出图床原始 URL（与官网 app.js 一致）：本机 /pic 代理对 *.lbp*.top / *.slp*.top
-// 无法握手（SNI 被阻断），强制走代理反而让「客户端本身能连图床」的场景也全部裂图。
-// 因此默认直出，交由客户端按自身网络加载；/pic 仅作可选兜底端点保留。
+// 封面走本机 /poster 代理：图床 *.lbp*.top / *.slp*.top 直连无法握手（SNI 被阻断），
+// 由服务端直连失败后回落本机代理出口抓取字节，客户端只访问 127.0.0.1。
 function picUrl(inReq, url) {
-    return clean(url);
+    const u = clean(url);
+    return u ? posterProxyUrl(inReq, '/poster', u) : '';
 }
 
 // 可选兜底端点：/pic 代理（默认直出，仅当客户端主动调用时使用）
@@ -87,6 +88,8 @@ export default {
             key: KEY, type: 3, allowDirect: false,
             headers: {'User-Agent': UA, Referer: 'https://fycr.pages.dev/'},
         });
+        const poster = createPosterHandler({referer: 'https://fycr.pages.dev/'});
+        fastify.get('/poster', poster);
         fastify.get('/pic', async (inReq, reply) => {
             const u = clean(inReq.query?.url);
             let host = '';

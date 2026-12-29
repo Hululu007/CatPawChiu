@@ -19,6 +19,7 @@ import crypto from 'crypto';
 import {spawn, spawnSync} from 'child_process';
 import {load} from 'cheerio';
 import req from '../../util/req.js';
+import {createHlsProxy} from '../../util/hls-proxy.js';
 import {TIMEOUT_LONG} from '../../util/timeouts.js';
 
 const ORIGIN = 'https://getav.co';
@@ -633,6 +634,14 @@ function qs(params) {
 // home 缓存：索引维度筛选值并发抓一次后缓存 10min（进程内）
 let homeCache = null;
 function registerRoutes(app) {
+    // 播放走通用 HLS 代理：清单 1455 片 / 473KB，分片 0.6~5MB 且直连极慢
+    // （实测 4MB 分片直连 21s、Karing 3066 仅 5.3s），代理统一带 getav Referer、
+    // 出口测速择优 + 后台预取；密钥走直连（部分代理出口被 CF 403）。
+    const proxy = createHlsProxy(app, {
+        key: 'getav', type: 3, allowDirect: true,
+        segmentTimeout: 20000, cacheMax: 12,
+        headers: PLAY_HEADER,
+    });
     app.post('/init', async () => ({ cached: !!homeCache }));
 
     app.post('/home', async () => {
@@ -842,15 +851,16 @@ function registerRoutes(app) {
             }
             if (!sources.length) return {parse: 0, url: '', msg: 'GetAV：该影片暂无可播放线路'};
             const pick = pickBestSource(sources);
-            return {parse: 0, url: pick.url, header: PLAY_HEADER};
+            return {parse: 0, url: proxy.proxyUrl(request, pick.url, ORIGIN + '/'), header: PLAY_HEADER};
         }
 
         const url = String(payload.url || '');
         if (!/^https:\/\/static\.worldstatic\.com\/.+\.txt(?:[?#]|$)/i.test(url)) {
             return {parse: 0, url: '', msg: 'GetAV：播放地址无效，请重新进入详情'};
         }
-        // index.txt 是标准 AES-128 HLS，CDN 放行直连且 URL 自带长期签名，交客户端自己解。
-        return {parse: 0, url, header: PLAY_HEADER};
+        // index.txt 是标准 AES-128 HLS，URL 自带长期签名；分片直连 CDN 很慢且对 Referer 敏感，
+        // 统一经本机 HLS 代理抓取（出口测速择优 + 预取缓存），客户端只访问 127.0.0.1。
+        return {parse: 0, url: proxy.proxyUrl(request, url, ORIGIN + '/'), header: PLAY_HEADER};
     });
 }
 

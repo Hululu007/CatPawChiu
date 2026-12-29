@@ -5,7 +5,7 @@
 // 站点成人向，与项目 GetAV 同类，仅做通用影视源接口适配；归「十八」分类受「陌上尘」隐藏按钮控制。
 
 import {load} from 'cheerio';
-import {reqOrigin} from '../../util/hls-proxy.js';
+import {createHlsProxy} from '../../util/hls-proxy.js';
 import {fetchPage} from '../../util/javrate-cf.js';
 
 const KEY = 'javrate';
@@ -128,10 +128,6 @@ async function search(req) {
   return {page: 1, pagecount: 1, limit: 20, total: list.length, list};
 }
 
-/** play 阶段展开好的清单缓存（sid -> m3u8 文本），避免二次请求签名 URL 触发 CDN 指纹绑定 */
-const PLAYLIST_CACHE = new Map();
-let sidSeq = 0;
-
 /** 把 player 页地址编进播放 id，避免依赖进程内缓存（跨重启稳定） */
 function encodePlayId(embedUrl) {
   return 'jw_' + Buffer.from(embedUrl, 'utf8').toString('base64url');
@@ -185,88 +181,25 @@ async function detail(req) {
 }
 
 /**
- * 播放器页取限时签名 m3u8，在 play 阶段一次性展开 master → 子清单并缓存。
- * CDN 签名 token 绑定首次请求的 TLS 指纹，所以清单必须由同一 HTTP 栈连续取完；
- * 展开后的分片全部是带签名的绝对 URL，客户端直连 CDN 拉分片（不经服务端中转）。
+ * 播放器页取限时签名 m3u8（master，query 里带 token/expires），交给通用 HLS 代理：
+ *   - 代理展开 master → 子清单，并把 query 继承到子清单/分片/密钥（propagateQuery）；
+ *   - 分片统一带源站 Referer 抓取（直连 403 / 极慢，实测 240KB 分片直连 8.7s，Karing 3066 仅 1.4s）；
+ *   - 出口自动测速择优 + 后台预取，客户端只拉本机 127.0.0.1 的清单与分片。
  */
-async function play(inReq) {
+async function play(inReq, proxy) {
   const id = String(inReq?.body?.id ?? '').trim();
   const embedUrl = decodePlayId(id);
   if (!embedUrl) return {parse: 0, url: '', header: HEADERS, message: '播放地址解析失败'};
-  const get = async (u) => {
-    const r = await fetch(u, {
-      headers: {'User-Agent': UA, Accept: '*/*'},
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return r.text();
-  };
   try {
     const html = await getHtml(embedUrl);
     const urls = [...html.matchAll(/https:\/\/cloud-hot-[^\s"'<>]+\.m3u8\?[^\s"'<>]+/g)]
       .map((m) => m[0].replace(/&amp;/g, '&'));
     const signed = urls.find((u) => /playlist\.m3u8/.test(u)) || urls[0];
     if (!signed) return {parse: 0, url: '', header: HEADERS, message: '未找到签名播放地址'};
-    let text = await get(signed);
-    let base = signed;
-    if (/#EXT-X-STREAM-INF/i.test(text)) {
-      const q = new URL(signed).search;
-      const lines = text.replace(/\r\n/g, '\n').split('\n');
-      let sub = '';
-      for (let i = 0; i < lines.length; i++) {
-        if (/^#EXT-X-STREAM-INF/i.test(lines[i])) {
-          for (let j = i + 1; j < lines.length; j++) {
-            const t = lines[j].trim();
-            if (t && !t.startsWith('#')) {
-              sub = new URL(t, base).toString();
-              if (!sub.includes('?')) sub += q;
-              break;
-            }
-          }
-          if (sub) break;
-        }
-      }
-      if (!sub) return {parse: 0, url: '', header: HEADERS, message: '未找到子播放清单'};
-      text = await get(sub);
-      base = sub;
-    }
-    if (!text.includes('#EXTM3U')) return {parse: 0, url: '', header: HEADERS, message: '无效播放清单'};
-    const q = new URL(base).search;
-    const withQuery = (u) => (u.includes('?') || !q ? u : u + q);
-    const out = [];
-    for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
-      const t = line.trim();
-      if (!t) continue;
-      if (t.startsWith('#')) {
-        out.push(line.replace(/URI="([^"]+)"/i, (_all, uri) => {
-          try { return `URI="${withQuery(new URL(uri, base).toString())}"`; }
-          catch { return _all; }
-        }));
-      } else {
-        try { out.push(withQuery(new URL(t, base).toString())); }
-        catch { /* skip */ }
-      }
-    }
-    if (out[0] !== '#EXTM3U') out.unshift('#EXTM3U');
-    const sid = `j${++sidSeq}`;
-    PLAYLIST_CACHE.set(sid, {text: out.join('\n'), at: Date.now()});
-    while (PLAYLIST_CACHE.size > 60) PLAYLIST_CACHE.delete(PLAYLIST_CACHE.keys().next().value);
-    return {parse: 0, url: `${reqOrigin(inReq)}/spider/${KEY}/3/hls?sid=${sid}`, header: HEADERS};
+    return {parse: 0, url: proxy.proxyUrl(inReq, signed, `${SITE}/`), header: HEADERS};
   } catch (e) {
     return {parse: 0, url: '', header: HEADERS, message: e?.message || '播放地址解析失败'};
   }
-}
-
-/** 返回 play 阶段展开并缓存好的 m3u8（全绝对签名 URL） */
-async function hlsHandler(inReq, reply) {
-  const sid = String(inReq?.query?.sid || '').trim();
-  const hit = PLAYLIST_CACHE.get(sid);
-  if (!hit || Date.now() - hit.at > 30 * 60 * 1000) return reply.code(404).send('playlist expired');
-  return reply
-    .header('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8')
-    .header('Access-Control-Allow-Origin', '*')
-    .header('Cache-Control', 'public, max-age=15')
-    .send(hit.text);
 }
 
 async function test(inReq) {
@@ -282,13 +215,17 @@ async function test(inReq) {
 export default {
   meta: {key: KEY, name: NAME, type: 3},
   api: async (fastify) => {
+    const proxy = createHlsProxy(fastify, {
+      key: KEY, type: 3, allowDirect: true,
+      propagateQuery: true, segmentTimeout: 15000,
+      headers: {'User-Agent': UA, Referer: `${SITE}/`},
+    });
     fastify.post('/home', home);
     fastify.post('/category', category);
     fastify.post('/detail', detail);
-    fastify.post('/play', play);
+    fastify.post('/play', (req) => play(req, proxy));
     fastify.post('/search', search);
     fastify.post('/test', test);
     fastify.get('/test', test);
-    fastify.get('/hls', hlsHandler);
   },
 };
