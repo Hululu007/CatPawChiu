@@ -45,8 +45,13 @@ function abs(u) {
 
 async function getHtml(path) {
   // 不覆盖请求头：curl_cffi 默认 Chrome 头与 TLS 指纹一致，手动改头会触发 CF 403
-  const r = await fetchPage(path, {timeout: 22});
-  return r.data || '';
+  // 单次预算控制在客户端 20s 超时以内，失败时由路由兜底返回空结果并记日志
+  const r = await fetchPage(path, {timeout: 9, budget: 14000});
+  const html = r.data || '';
+  if (r.status >= 400 || /Just a moment|challenge-platform/i.test(html.slice(0, 4096))) {
+    throw new Error(`javrate 请求失败 HTTP ${r.status}`);
+  }
+  return html;
 }
 
 /** 兼容新旧两套卡片模板：mg-item.mg-card / mgn-item / col-md-4 */
