@@ -81,7 +81,7 @@ const MUSIC = ['tingyoufm', 'qingting', 'ximalaya', 'yuetingba', 'yitingshu'];
 const EIGHTEEN = [
     'getav', 'manko', 'huangdou', 'chengguo', 'jinguoduanju',
     'xingmengasmr', 'mizhi', 'prshinezenx',
-    'binafuren', 'wz91', 'ai91', 'nai11', 'javrate', 'fycr', 'ppp',
+    'binafuren', 'wz91', 'ai91', 'nai11', 'javrate', 'fycr', 'ppp', 'xieyuzhongxin',
 ];
 export const EIGHTEEN_KEYS = new Set(EIGHTEEN.map((k) => 'nodejs_' + k));
 

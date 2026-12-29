@@ -25,6 +25,7 @@ import ai91 from "./spider/video/ai91.js";
 import javrate from "./spider/video/javrate.js";
 import fycr from "./spider/video/fycr.js";
 import ppp from "./spider/video/ppp.js";
+import xieyuzhongxin from "./spider/video/xieyuzhongxin.js";
 import nai11 from "./spider/video/nai11.js";
 
 import {getCache as getDanmuSetting} from "./website/danmu.js";
@@ -156,7 +157,7 @@ const buildSpiders = async (server) => {
     const spiders = [douban, mogg, wogg, tgchannel, tgsou, baseset, push, gying, douyu, huya, douyinlive, bililive, weishi, xingmengasmr, mizhi, prshinezenx, binafuren, wz91, ai91, nai11, ikanbot, mipan, pansou, haopian, wanpan, rebo, baoduanju, jjsou, girigiri, tingyoufm, woniu,
         dkafei, dquanpansou, d123ypzysq, dresou, djianpian, dxingya, dhanju, danich, ddbku, dhanxiaoquan, dciyuancheng, dczzy, ddashixiong, ddoubi, dxifannext, dzhuiju, dguazi, djuzhi, ddmghg, gyweb, dongpian, libvio, jinpai, dduanjuqimiao, dmanjuhuolong,
         ...niuer4k,
-        jinguoduanju, huangdou, chengguo, fenzhu, mengtaiqi, xiaopingguo, gulu, getav, manko, javrate, fycr, ppp,
+        jinguoduanju, huangdou, chengguo, fenzhu, mengtaiqi, xiaopingguo, gulu, getav, manko, javrate, fycr, ppp, xieyuzhongxin,
         yueyue, bobo, juxiafan, fengye4k, dudb, jsManagerSpider,
         qingting, ximalaya, xiaotang, yuetingba, yitingshu,
         {meta: hongguo.meta, api: wrapApi(hongguo.api)}];
