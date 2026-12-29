@@ -51,10 +51,43 @@ const getObj = async (server, path, def = {}) => {
 const isMissing = (v) => v === undefined || v === null;
 
 /**
+ * 宿主网盘账号中心 ENV（Koreplay / 映匣）：用户在客户端登录一次，
+ * 源通过 globalThis.ENV 读取，键名与 drpy-node 一致。
+ * ENV 有值时优先于本地配置中心；没有 ENV 的环境（自建服务等）行为不变。
+ */
+export const ENV_CREDENTIAL_KEYS = {
+    'pan/quark/cookie': 'quark_cookie',
+    'pan/uc/cookie': 'uc_cookie',
+    'pan/uc/tvToken': 'uc_tv_token',
+    'pan/115/cookie': 'pan115_cookie',
+    'pan/ali/token': 'ali_token',
+};
+
+export function envCredential(envKey) {
+    try {
+        const v = globalThis.ENV?.get?.(envKey);
+        return typeof v === 'string' ? v.trim() : '';
+    } catch (_) {
+        return '';
+    }
+}
+
+function envRenew(envKey, value) {
+    try {
+        globalThis.ENV?.set?.(envKey, value);
+    } catch (_) {}
+}
+
+/**
  * 读稳定凭证。
  * stable 为 null 表示从未写过，才会尝试旧 key / 影子副本。
  */
 export async function getCredential(server, key, legacyLoader) {
+    const envKey = ENV_CREDENTIAL_KEYS[key];
+    if (envKey) {
+        const fromEnv = envCredential(envKey);
+        if (fromEnv) return fromEnv;
+    }
     const path = `${ROOT}/${key}`;
     let stable = null;
     try {
@@ -85,6 +118,9 @@ export async function setCredential(server, key, value, opts = {}) {
     if (v && opts.shadow !== false) {
         await server.db.push(`${SHADOW}/${key}`, {value: v, at: Date.now()});
     }
+    // 续期回写宿主账号中心（宿主做同账号校验，不接受会丢弃）
+    const envKey = ENV_CREDENTIAL_KEYS[key];
+    if (envKey && v) envRenew(envKey, v);
 }
 
 /** 从旧分组里找第一个像 Cookie 的值，避免误把 ut/token 当 Cookie */

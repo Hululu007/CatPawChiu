@@ -6,6 +6,7 @@ import axios from "axios";
 import qrcode from "qrcode";
 import {emptyStatus, pickCookie, spaceText, staleStatus} from './pan-info.js';
 import {TIMEOUT_SLOW} from '../util/timeouts.js';
+import {envCredential} from '../util/credential-store.js';
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
@@ -18,6 +19,8 @@ let qrData = {};
  * @returns {Promise<string>} Cookie字符串
  */
 export const getCache = async (server) => {
+  const fromEnv = envCredential('baidu_cookie');
+  if (fromEnv) return fromEnv;
   const key = 'baidu_cookie';
   const obj = await server.db.getObjectDefault(`/baidu`, {});
   return obj[key] ?? '';
